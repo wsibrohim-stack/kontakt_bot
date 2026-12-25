@@ -18,6 +18,8 @@ import html
 import logging
 import os
 import re
+import time
+from datetime import datetime, timedelta
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -32,7 +34,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatAction, ParseMode
-from telegram.error import TelegramError
+from telegram.error import RetryAfter, TelegramError
 from telegram.ext import (
     Application,
     ApplicationHandlerStop,
@@ -126,6 +128,137 @@ _AI_DISABLED_TEXT = (
 
 def _short(exc: BaseException | str) -> str:
     return str(exc).replace("\n", " ")[:200]
+
+
+# --------------------------------------------------------------------------
+# Monitoring: kuzatilayotgan hisoblarda muammo bo'lsa adminga xabar berish
+# --------------------------------------------------------------------------
+
+_CARD_FLOOD_UNTIL: dict[int, float] = {}       # chat_id -> vaqt (epoch)
+_ALERTS_ACTIVE: set[tuple[int, str]] = set()    # hozir ochiq muammolar
+_ALERTS_LAST: dict[tuple[int, str], float] = {}  # oxirgi xabar vaqti
+_SEEN_USERS: dict[int, tuple[str, str]] = {}    # user_id -> (ism, username)
+_APP_BOT = None
+
+
+def _retry_seconds(exc: BaseException) -> int:
+    """RetryAfter xatosidan kutish soniyalarini ajratib oladi."""
+    raw = getattr(exc, "retry_after", None)
+    if isinstance(raw, timedelta):
+        return max(1, int(raw.total_seconds()))
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return 60
+
+
+def _remember_user(user) -> None:
+    uid = getattr(user, "id", None)
+    if not uid:
+        return
+    name = (getattr(user, "full_name", None) or getattr(user, "first_name", None) or "").strip()
+    uname = (getattr(user, "username", None) or "").strip().lstrip("@")
+    _SEEN_USERS[int(uid)] = (name, uname)
+
+
+def is_monitored_user(user_id: int | None) -> bool:
+    """BOT_WATCH_IDS bo'sh bo'lsa — barcha foydalanuvchilar kuzatiladi."""
+    if not user_id:
+        return False
+    if config.BOT_WATCH_IDS:
+        return int(user_id) in config.BOT_WATCH_IDS
+    return True
+
+
+def _admin_chat_id() -> int:
+    return int(config.BOT_ADMIN_ID or config.BOT_OWNER_ID or 0)
+
+
+def _monitor_user_html(user_id: int) -> str:
+    name, uname = _SEEN_USERS.get(int(user_id), ("", ""))
+    parts = []
+    if name:
+        parts.append(f"<b>{html.escape(name)}</b>")
+    if uname:
+        parts.append(f"@{html.escape(uname)}")
+    who = " ".join(parts)
+    uid = f"<code>{int(user_id)}</code>"
+    return f"{who} ({uid})" if who else uid
+
+
+async def alert_user_problem(user_id: int | None, title: str, detail: str = "", *,
+                             key_suffix: str = "", cooldown: float = 600.0,
+                             recovered: bool = False, bot=None) -> bool:
+    """Kuzatilayotgan hisobda muammo bo'lsa adminga (@cs_legenda) xabar beradi.
+
+    Bir xil muammo takrorlansa `cooldown` soniyagacha yana yozilmaydi.
+    `recovered=True` — avval xabar qilingan muammo bartaraf etilganini bildiradi
+    (faqat ochiq muammo bo'lsagina yuboriladi).
+    """
+    if not is_monitored_user(user_id):
+        return False
+    admin_id = _admin_chat_id()
+    if not admin_id:
+        return False
+    key = (int(user_id), key_suffix or title)
+    now = time.time()
+    if recovered:
+        if key not in _ALERTS_ACTIVE:
+            return False
+    else:
+        last = _ALERTS_LAST.get(key)
+        if key in _ALERTS_ACTIVE and last is not None and now - last < cooldown:
+            return False
+
+    sender = bot or _APP_BOT
+    if sender is None:
+        log.info("Monitor xabari (bot hali ulanmagan): user_id=%s | %s", user_id, title)
+        return False
+
+    stamp = config.now_local().strftime("%d.%m.%Y %H:%M:%S")
+    who = _monitor_user_html(int(user_id))
+    detail_txt = html.escape((detail or "").strip()[:1500])
+    if recovered:
+        text = (
+            f"✅ <b>{html.escape(title)}</b>\n\n"
+            f"👤 Hisob: {who}\n"
+            f"🕒 Vaqt: {stamp}\n"
+            f"📝 {detail_txt}"
+        )
+    else:
+        text = (
+            f"⚠️ <b>Kuzatuv: {html.escape(title)}</b>\n\n"
+            f"👤 Hisob: {who}\n"
+            f"🕒 Vaqt: {stamp}\n"
+            f"📝 {detail_txt}\n\n"
+            "🤖 <i>Bot vaziyatni avtomatik nazorat qilmoqda. Holat o'zgarsa, "
+            "yana shu yerga xabar keladi.</i>"
+        )
+    try:
+        await sender.send_message(
+            chat_id=admin_id, text=text, parse_mode=ParseMode.HTML,
+            link_preview_options=NO_PREVIEW,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Admin xabarnomasini yuborib bo'lmadi: %s", _short(exc))
+        return False
+
+    if recovered:
+        _ALERTS_ACTIVE.discard(key)
+        _ALERTS_LAST.pop(key, None)
+    else:
+        _ALERTS_ACTIVE.add(key)
+        _ALERTS_LAST[key] = now
+    log.info("Admin xabarnomasi: admin=%s | user_id=%s | %s", admin_id, user_id, title)
+    return True
+
+
+def reset_monitor_state() -> None:
+    """Testlar uchun monitoring holatini tozalaydi."""
+    _CARD_FLOOD_UNTIL.clear()
+    _ALERTS_ACTIVE.clear()
+    _ALERTS_LAST.clear()
+    _SEEN_USERS.clear()
 
 
 def main_keyboard() -> ReplyKeyboardMarkup:
@@ -307,13 +440,67 @@ def contact_card_name(phone: str, original_name: str = "",
 
 async def send_contact_card(message, phone: str, original_name: str = "",
                             funny_name: str | None = None,
-                            username: str | None = None) -> None:
-    """«XABAR» / «QO'SHISH» tugmalari bilan Telegram kontakt kartasini yuboradi."""
+                            username: str | None = None, *,
+                            user_id: int | None = None) -> None:
+    """«XABAR» / «QO'SHISH» tugmalari bilan Telegram kontakt kartasini yuboradi.
+
+    Muammo (flood cheklovi yoki boshqa Telegram xatosi) yuz bersa, kuzatilayotgan
+    hisob uchun adminga avtomatik xabar beriladi; flood tugagach karta keyingi
+    urinishda o'zi yana yuboriladi.
+    """
+    chat_id = getattr(message, "chat_id", None)
+    target_uid = int(user_id) if user_id is not None else (
+        int(chat_id) if chat_id is not None else None
+    )
+    now = time.time()
+    until = _CARD_FLOOD_UNTIL.get(chat_id, 0.0) if chat_id is not None else 0.0
+    if chat_id is not None and until > now:
+        # Telegram flood cheklovi tugaguncha qayta urinmaymiz (spam va xatolar yo'q)
+        return
     name = contact_card_name(phone, original_name, funny_name, username)
     try:
         await message.reply_contact(phone_number=phone, first_name=name)
+    except RetryAfter as exc:
+        seconds = _retry_seconds(exc)
+        resume_at = time.time() + seconds + 5
+        if chat_id is not None:
+            _CARD_FLOOD_UNTIL[chat_id] = resume_at
+        resume_txt = datetime.fromtimestamp(resume_at, config.TZ).strftime("%d.%m %H:%M")
+        log.warning(
+            "Kontakt kartasi flood cheklovi: chat=%s | %d s | %s gacha",
+            chat_id, seconds, resume_txt,
+        )
+        await alert_user_problem(
+            target_uid, "Kontakt kartasi yuborilmayapti",
+            detail=(
+                f"Telegram kontakt karta yuborishni vaqtincha chekladi (flood control): "
+                f"{seconds} soniya (~{max(1, seconds // 3600)} soat). Qayta urinish vaqti: "
+                f"{resume_txt}.\n"
+                "Avtomatik chora: shu vaqtgacha bot karta yuborishga urinmaydi — matn va "
+                "«Lichkasini ochish» tugmasi avvalgidek yuboriladi. Cheklov tugagach karta "
+                "keyingi urinishda avtomatik yuboriladi va «bartaraf etildi» xabari keladi."
+            ),
+            key_suffix="card-flood", cooldown=float(max(seconds, 600)),
+        )
+        return
     except TelegramError as exc:
         log.warning("Kontakt kartasini yuborish xatosi: %s", _short(exc))
+        await alert_user_problem(
+            target_uid, "Kontakt kartasi yuborilmadi",
+            detail=(f"Telegram xatosi: {_short(exc)}.\n"
+                    "Avtomatik chora: xatolik ushlab qolindi, botning qolgan javoblari "
+                    "ishlashda davom etdi. Keyingi karta urinishi avtomatik bo'ladi."),
+            key_suffix="card-error", cooldown=900,
+        )
+        return
+    if chat_id is not None:
+        _CARD_FLOOD_UNTIL.pop(chat_id, None)
+    for suffix in ("card-flood", "card-error"):
+        await alert_user_problem(
+            target_uid, "Kontakt kartasi yana yuborilmoqda",
+            detail="Kontakt kartasi muvaffaqiyatli yuborildi — muammo bartaraf etildi.",
+            key_suffix=suffix, recovered=True,
+        )
 
 
 class PhoneTextFilter(filters.MessageFilter):
@@ -805,6 +992,7 @@ async def process_contact(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
                           contact_user_id: int | None) -> None:
     user = update.effective_user
     message = update.effective_message
+    _remember_user(user)
     if not phone:
         await message.reply_text(
             "⚠️ Telefon raqamini o'qib bo'lmadi. Iltimos, kontaktni qayta yuboring."
@@ -852,7 +1040,9 @@ async def process_contact(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
             link_preview_options=NO_PREVIEW,
         )
         # Tugmadan keyin «XABAR» / «QO'SHISH» tugmali kontakt kartasi ham yuboriladi
-        await send_contact_card(message, phone, original_name, None, username)
+        await send_contact_card(
+            message, phone, original_name, None, username, user_id=user.id
+        )
         return
 
     icon = funny_names.emoji_for(funny or "")
@@ -869,7 +1059,7 @@ async def process_contact(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
         text, parse_mode=ParseMode.HTML, reply_markup=phone_buttons(phone),
         link_preview_options=NO_PREVIEW,
     )
-    await send_contact_card(message, phone, original_name, funny, None)
+    await send_contact_card(message, phone, original_name, funny, None, user_id=user.id)
 
 
 async def on_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -904,6 +1094,7 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     """
     user = update.effective_user
     message = update.effective_message
+    _remember_user(user)
     phone = normalize_phone(message.text or "")
     profile_url = phone_profile_url(phone)
     e = html.escape
@@ -950,7 +1141,9 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             link_preview_options=NO_PREVIEW,
         )
         if auto_open:
-            await send_contact_card(message, phone, ex_orig, ex_funny, ex_uname or None)
+            await send_contact_card(
+                message, phone, ex_orig, ex_funny, ex_uname or None, user_id=user.id
+            )
         return
 
     # 2) Oldingi kunlarda yuborilgan bo'lsa — eslatma
@@ -1028,7 +1221,7 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             text, parse_mode=ParseMode.HTML, reply_markup=phone_buttons(phone, username),
             link_preview_options=NO_PREVIEW,
         )
-        await send_contact_card(message, phone, original_name, funny, username)
+        await send_contact_card(message, phone, original_name, funny, username, user_id=user.id)
         return
 
     text = head
@@ -1053,7 +1246,7 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         text, parse_mode=ParseMode.HTML, reply_markup=phone_buttons(phone),
         link_preview_options=NO_PREVIEW,
     )
-    await send_contact_card(message, phone, original_name, funny, None)
+    await send_contact_card(message, phone, original_name, funny, None, user_id=user.id)
 
 
 async def on_auto_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1533,6 +1726,8 @@ async def on_unknown_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 # --------------------------------------------------------------------------
 
 async def post_init(application: Application) -> None:
+    global _APP_BOT
+    _APP_BOT = application.bot
     db.init_db()
     await BACKUP.startup()
     try:
@@ -1549,19 +1744,71 @@ async def post_init(application: Application) -> None:
             f"faqat egasi (ID {config.BOT_OWNER_ID})"
             if config.BOT_OWNER_ID else "ochiq"
         )
+        monitor_info = (
+            f"{len(config.BOT_WATCH_IDS) if config.BOT_WATCH_IDS else 'barcha'} hisob -> "
+            f"ID {config.BOT_ADMIN_ID or config.BOT_OWNER_ID}"
+        ) if (config.BOT_ADMIN_ID or config.BOT_OWNER_ID) else "o'chirilgan"
         log.info(
-            "Bot tayyor: @%s | AI: %s | parol: %s | rejim: %s | uyqu rejimi: %s (%s–%s) | zaxira: %s",
+            "Bot tayyor: @%s | AI: %s | parol: %s | rejim: %s | uyqu rejimi: %s (%s–%s) | "
+            "zaxira: %s | monitoring: %s",
             me.username, "ulangan" if ai.enabled() else "yo'q", pwd_info, owner_info,
             "yoqilgan" if config.SLEEP_ENABLED else "o'chirilgan",
             config.SLEEP_START, config.SLEEP_END,
-            "GitHub" if cloud.enabled() else "yo'q",
+            "GitHub" if cloud.enabled() else "yo'q", monitor_info,
         )
     except Exception as exc:  # noqa: BLE001
         log.warning("get_me xatosi: %s", _short(exc))
 
 
+async def _report_update_error(update, err: BaseException,
+                               context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Kuzatilayotgan hisobda update qayta ishlashda xato bo'lsa adminga xabar beradi."""
+    if update is None:
+        return
+    user = getattr(update, "effective_user", None)
+    if user is None:
+        return
+    _remember_user(user)
+    if not is_monitored_user(getattr(user, "id", None)):
+        return
+    if isinstance(err, RetryAfter):
+        seconds = _retry_seconds(err)
+        title = "Telegram flood cheklovi"
+        detail = (
+            f"Telegram so'rovni vaqtincha chekladi (flood control): {seconds} soniya. "
+            "Avtomatik chora: bot ishlashda davom etdi; cheklov tugagach keyingi amal "
+            "avtomatik bajariladi."
+        )
+        cooldown = float(max(seconds, 300))
+    elif isinstance(err, TelegramError):
+        title = "Telegram xatosi"
+        detail = (
+            f"Telegram xatosi: {_short(err)}.\n"
+            "Avtomatik chora: xatolik ushlab qolindi, bot boshqa so'rovlarga javob berishda "
+            "davom etdi."
+        )
+        cooldown = 600.0
+    else:
+        title = "Botda kutilmagan xatolik"
+        detail = (
+            f"Xatolik: {_short(err)}.\n"
+            "Avtomatik chora: xatolik ushlab qolindi, bot ishlashda davom etdi. "
+            "Batafsil ma'lumot Render loglarida."
+        )
+        cooldown = 600.0
+    await alert_user_problem(
+        user.id, title, detail=detail, key_suffix="update-error",
+        cooldown=cooldown, bot=getattr(context, "bot", None),
+    )
+
+
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-    log.error("Update bilan xatolik: %s", context.error, exc_info=context.error)
+    err = context.error
+    log.error("Update bilan xatolik: %s", err, exc_info=err)
+    try:
+        await _report_update_error(update, err, context)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Xatolik haqida admin xabarnomasi yuborilmadi: %s", _short(exc))
 
 
 def build_application() -> Application:

@@ -29,6 +29,9 @@ config.SLEEP_START = "19:30"
 config.SLEEP_END = "08:30"
 config.GITHUB_BACKUP_TOKEN = ""
 config.GITHUB_BACKUP_REPO = ""
+# Monitoring testlarda alohida yoqiladi (tashqi xabar ketmasligi uchun)
+config.BOT_ADMIN_ID = 0
+config.BOT_WATCH_IDS = set()
 config.DATA_DIR = Path(tempfile.mkdtemp(prefix="kontakt_bot_test_"))
 config.DB_PATH = config.DATA_DIR / "contacts.db"
 
@@ -41,6 +44,7 @@ import desktop  # noqa: E402
 import renderctl  # noqa: E402
 from docx import Document  # noqa: E402
 from openpyxl import load_workbook  # noqa: E402
+from telegram.error import RetryAfter  # noqa: E402
 from telegram.ext import ApplicationHandlerStop  # noqa: E402
 
 logging.getLogger("kontakt_bot").setLevel(logging.WARNING)
@@ -1282,6 +1286,140 @@ async def test_cloud_backup_startup():
         assert backup3._task is None
 
 
+async def test_monitoring_alerts():
+    fresh_db()
+    bot.reset_monitor_state()
+    watch_id = 5987232337
+    admin_id = 6287868434
+    fixed = datetime(2026, 12, 25, 16, 0, 0, tzinfo=config.TZ)
+    ctx = FakeContext()
+    monkey = SimpleNamespace(
+        id=watch_id, first_name="Zed", full_name="Zed", username="tohrjnvs",
+    )
+
+    async def fake_lookup(phone):
+        return ("", "")
+
+    with patch(config, "BOT_WATCH_IDS", {watch_id}), \
+         patch(config, "BOT_ADMIN_ID", admin_id), \
+         patch(config, "BOT_OWNER_ID", 0), \
+         patch(config, "now_local", lambda: fixed), \
+         patch(bot, "lookup_telegram_by_phone", fake_lookup), \
+         patch(bot, "_APP_BOT", ctx.bot):
+        # 1) Kuzatilmaydigan hisob — adminga xabar yo'q
+        assert await bot.alert_user_problem(42, "Test", "x") is False
+        assert ctx.bot.sent_messages == []
+
+        # 2) Kuzatiladigan hisob — adminga bitta xabar (ism, @username, xavfsiz HTML)
+        bot._remember_user(monkey)
+        assert await bot.alert_user_problem(
+            watch_id, "Kontakt kartasi yuborilmayapti",
+            "Xato: <script>alert(1)</script>", key_suffix="card-flood", cooldown=600,
+        ) is True
+        assert len(ctx.bot.sent_messages) == 1
+        sent = ctx.bot.sent_messages[0]
+        assert sent["chat_id"] == admin_id
+        assert sent["parse_mode"] == bot.ParseMode.HTML
+        txt = sent["text"]
+        assert "Kuzatuv" in txt and "Kontakt kartasi yuborilmayapti" in txt
+        assert f"<code>{watch_id}</code>" in txt
+        assert "@tohrjnvs" in txt and "Zed" in txt
+        assert "&lt;script&gt;" in txt and "<script>" not in txt
+        assert "16:00:00" in txt
+
+        # Xuddi shu muammo cooldown ichida qayta yozilmaydi
+        assert await bot.alert_user_problem(
+            watch_id, "Kontakt kartasi yuborilmayapti", "yana",
+            key_suffix="card-flood", cooldown=600,
+        ) is False
+        assert len(ctx.bot.sent_messages) == 1
+
+        # 3) Muammo bartaraf bo'lsa — bir marta "bartaraf etildi" xabari
+        assert await bot.alert_user_problem(
+            watch_id, "Kontakt kartasi yana yuborilmoqda",
+            "Karta muvaffaqiyatli yuborildi.", key_suffix="card-flood", recovered=True,
+        ) is True
+        assert len(ctx.bot.sent_messages) == 2
+        ok = ctx.bot.sent_messages[-1]
+        assert ok["chat_id"] == admin_id and ok["text"].startswith("✅")
+        assert "muvaffaqiyatli yuborildi" in ok["text"]
+        assert await bot.alert_user_problem(
+            watch_id, "Kontakt kartasi yana yuborilmoqda", "yana",
+            key_suffix="card-flood", recovered=True,
+        ) is False
+        assert len(ctx.bot.sent_messages) == 2
+
+        # 4) Kontakt kartasi flood bo'lsa: matn+tugma boradi, karta urinilmaydi,
+        #    adminga xabar boradi; flood paytida karta urinishlari to'xtaydi;
+        #    flood tugagach karta avtomatik yuboriladi va admin "bartaraf" oladi
+        ctx.bot.sent_messages.clear()
+        bot.reset_monitor_state()
+        contact = SimpleNamespace(
+            phone_number="+998 90 222 33 44", first_name="Vali", last_name="Karimov",
+            user_id=None, vcard=None,
+        )
+        with patch(ai, "enabled", lambda: False):
+            msg1 = FakeMessage(contact=contact, chat_id=watch_id)
+            msg1.contact_error = RetryAfter(120)
+            await bot.on_contact(FakeUpdate(message=msg1, user=monkey), ctx)
+            assert len(msg1.replies) == 1 and msg1.replies[0][1]["reply_markup"]
+            assert msg1.contacts_sent == []
+            assert len(ctx.bot.sent_messages) == 1
+            alert1 = ctx.bot.sent_messages[0]
+            assert alert1["chat_id"] == admin_id
+            assert "Kontakt kartasi yuborilmayapti" in alert1["text"]
+            assert "120 soniya" in alert1["text"] and "Avtomatik chora" in alert1["text"]
+            assert "@tohrjnvs" in alert1["text"]
+            assert bot._CARD_FLOOD_UNTIL[watch_id] > 0
+
+            # Flood davomida keyingi raqam: karta urinilmaydi, ortiqcha xabar yo'q
+            msg2 = FakeMessage(text="+998 90 777 88 99", chat_id=watch_id)
+            msg2.contact_error = AssertionError("flood paytida karta urinildi")
+            await bot.on_phone_text(FakeUpdate(message=msg2, user=monkey), ctx)
+            assert len(msg2.replies) == 1
+            assert msg2.contacts_sent == []
+            assert len(ctx.bot.sent_messages) == 1
+
+            # Flood tugadi: karta yana yuboriladi va admin xabari yangilanadi
+            bot._CARD_FLOOD_UNTIL[watch_id] = 0.0
+            msg3 = FakeMessage(text="+998 90 333 44 55", chat_id=watch_id)
+            await bot.on_phone_text(FakeUpdate(message=msg3, user=monkey), ctx)
+            assert len(msg3.contacts_sent) == 1
+            assert len(ctx.bot.sent_messages) == 2
+            recovered = ctx.bot.sent_messages[1]
+            assert recovered["chat_id"] == admin_id
+            assert recovered["text"].startswith("✅") and "muvaffaqiyatli" in recovered["text"]
+            assert watch_id not in bot._CARD_FLOOD_UNTIL
+
+        # 5) Kuzatilmaydigan hisobda flood bo'lsa — adminga xabar ketmaydi
+        ctx.bot.sent_messages.clear()
+        bot.reset_monitor_state()
+        other = FakeUser(uid=45)
+        with patch(ai, "enabled", lambda: False):
+            msg4 = FakeMessage(contact=contact, chat_id=45)
+            msg4.contact_error = RetryAfter(60)
+            await bot.on_contact(FakeUpdate(message=msg4, user=other), ctx)
+        assert len(msg4.replies) == 1
+        assert ctx.bot.sent_messages == []
+        assert 45 in bot._CARD_FLOOD_UNTIL
+
+        # 6) on_error yo'li: kuzatilayotgan hisobda kutilmagan xato -> admin xabari
+        ctx.bot.sent_messages.clear()
+        bot.reset_monitor_state()
+        err_ctx = SimpleNamespace(bot=ctx.bot, error=RuntimeError("kutilmagan <xato>"))
+        upd = FakeUpdate(message=FakeMessage(chat_id=watch_id), user=monkey)
+        await bot._report_update_error(upd, err_ctx.error, err_ctx)
+        assert len(ctx.bot.sent_messages) == 1
+        body = ctx.bot.sent_messages[0]["text"]
+        assert "Botda kutilmagan xatolik" in body and "kutilmagan &lt;xato&gt;" in body
+        # Kuzatilmaydigan hisobda xato -> xabar yo'q
+        upd2 = FakeUpdate(message=FakeMessage(chat_id=45), user=other)
+        await bot._report_update_error(upd2, RuntimeError("boshqa"), err_ctx)
+        assert len(ctx.bot.sent_messages) == 1
+
+    bot.reset_monitor_state()
+
+
 def test_render_control():
     # 1) Sozlamalar bo'lmasa — Render boshqaruvi o'chirilgan, --resume ogohlantiradi
     with patch(config, "RENDER_API_KEY", ""), \
@@ -1426,6 +1564,7 @@ TESTS = [
     test_auto_open_toggle,
     test_owner_relay,
     test_cloud_backup_startup,
+    test_monitoring_alerts,
     test_render_control,
     test_cloud_helpers_disabled,
 ]

@@ -78,8 +78,22 @@ parol himoyasi hamda uyqu rejimi mavjud.
   yoki `/chiqish` bilan o'chiriladi.
 - **Uyqu rejimi** — har kuni `SLEEP_START`–`SLEEP_END` oralig'ida (standart **19:30–08:30**,
   `Asia/Tashkent`) bot xabarlarga javob bermaydi va kontaktlarni saqlamaydi.
+- **Monitoring (admin xabarnomalari)** — `BOT_ADMIN_ID` (masalan, shaxsiy hisob
+  `@cs_legenda` — user ID `6287868434`) va `BOT_WATCH_IDS` (kuzatiladigan hisoblar, masalan
+  `5987232337`) ko'rsatilsa, kuzatilayotgan hisoblarda muammo yuz bersa bot adminga Telegram
+  orqali avtomatik xabar yuboradi va vaziyatni o'zi tuzatadi:
+  - **Kontakt karta flood cheklovi** — Telegram karta yuborishni vaqtincha cheklasa, admin
+    cheklov vaqti va qo'llaniladigan avtomatik chora haqida xabar oladi; bot cheklov tugaguncha
+    karta yuborishga behuda urinmaydi, matn va «👤 Lichkasini ochish» tugmasi avvalgidek ishlaydi;
+    cheklov tugagach karta keyingi urinishda avtomatik yuboriladi va «bartaraf etildi» xabari keladi;
+  - **Boshqa xatolar** — kuzatilayotgan hisob update'ini qayta ishlashda kutilmagan yoki Telegram
+    xatosi yuz bersa, admin xato va avtomatik chora haqida xabar oladi;
+  - bir xil muammo cooldown ichida qayta yozilmaydi; `BOT_WATCH_IDS` bo'sh bo'lsa barcha
+    foydalanuvchilar kuzatiladi, `BOT_ADMIN_ID` bo'sh bo'lsa monitoring o'chirilgan.
 - **Bulutli zaxira** — Render'da ma'lumot yo'qolmasligi uchun kontaktlar GitHub'dagi maxfiy
-  repoga (`data/contacts.json`) saqlanadi va bot ishga tushganda qayta yuklanadi.
+  repoga (`data/contacts.json`) saqlanadi va bot ishga tushganda qayta yuklanadi. Zaxira
+  yuklanmasa bot 3 marta qayta urinadi; baribir yuklanmasa bo'sh baza bilan ishga tushmaydi
+  (mavjud zaxirani o'chirib yubormaslik uchun).
 
 ## Buyruqlar
 
@@ -106,6 +120,8 @@ parol himoyasi hamda uyqu rejimi mavjud.
 | `BOT_SUPPORT_AFTER` | Nechta xatodan boshlab murojaat manzili ko'rsatiladi (standart `3`) |
 | `BOT_SUPPORT_USERNAME` | Murojaat uchun Telegram username (standart `cs_legenda`) |
 | `BOT_OWNER_ID` | Egasi Telegram user ID si; bo'sh bo'lsa shaxsiy rejim o'chirilgan (ixtiyoriy) |
+| `BOT_ADMIN_ID` | Monitoring xabarlari boradigan admin Telegram user ID si (bo'sh bo'lsa monitoring o'chirilgan) |
+| `BOT_WATCH_IDS` | Kuzatiladigan foydalanuvchi ID lari (vergul bilan); bo'sh bo'lsa barcha hisoblar |
 | `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` | Asosiy AI provayder (Gemini, OpenAI, OpenRouter, Groq...) |
 | `AI_FALLBACK_API_KEY`, `AI_FALLBACK_BASE_URL`, `AI_FALLBACK_MODEL` | 2-provayder (ixtiyoriy) |
 | `AI_FALLBACK2_API_KEY`, `AI_FALLBACK2_BASE_URL`, `AI_FALLBACK2_MODEL` | 3-provayder (ixtiyoriy) |

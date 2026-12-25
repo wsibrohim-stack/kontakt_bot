@@ -8,6 +8,7 @@ Qiymatlar qayerdan olinadi (ustuvorlik tartibida):
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -97,6 +98,14 @@ def _opt_int_env(name: str) -> int:
 # chatiga ulab yuboriladi va egasining hisobotiga saqlanadi; boshqa buyruqlar
 # (hisobot, AI, sozlamalar) faqat egasi uchun ishlaydi.
 BOT_OWNER_ID = _opt_int_env("BOT_OWNER_ID")
+
+# --- Monitoring (admin xabarnomalari) ---
+# BOT_ADMIN_ID — muammo haqida xabar boradigan Telegram user ID (masalan @cs_legenda).
+# BOT_WATCH_IDS — kuzatiladigan foydalanuvchi ID lari (vergul bilan). Bo'sh bo'lsa hammasi.
+BOT_ADMIN_ID = _opt_int_env("BOT_ADMIN_ID")
+BOT_WATCH_IDS = {
+    int(x) for x in re.split(r"[,\s]+", env("BOT_WATCH_IDS")) if x.isdigit()
+}
 
 # --- GitHub zaxira (ixtiyoriy, Render'da ma'lumot yo'qolmasligi uchun) ---
 GITHUB_BACKUP_TOKEN = env("GITHUB_BACKUP_TOKEN")
