@@ -170,6 +170,7 @@ def run_gui() -> int:
             self.state = "idle"
             self.use_render = False
             self.close_when_stopped = False
+            self.closed = False
 
             root.title("Kontakt bot — kompyuterda")
             root.configure(bg=BG)
@@ -205,8 +206,8 @@ def run_gui() -> int:
             )
             self.log_box.pack(fill="both", expand=True, padx=18, pady=(0, 10))
 
-            footer = tk.Frame(root, bg=BG, padx=18, pady=(0, 14))
-            footer.pack(fill="x")
+            footer = tk.Frame(root, bg=BG, padx=18)
+            footer.pack(fill="x", pady=(0, 14))
             self.btn = ttk.Button(
                 footer, text="⏳ Ishga tushmoqda...", command=self.on_button,
             )
@@ -253,6 +254,7 @@ def run_gui() -> int:
             elif state == "stopped":
                 self.btn.configure(text="🔁 Yana ishga tushirish", state="normal")
             if state in ("failed", "stopped") and self.close_when_stopped:
+                self.closed = True
                 self.root.destroy()
 
         def _poll(self) -> None:
@@ -265,9 +267,12 @@ def run_gui() -> int:
                         self.status_var.set(str(payload))
                     elif kind == "state":
                         self._apply_state(str(payload))
+                        if self.closed:
+                            return
             except queue.Empty:
                 pass
-            self.root.after(120, self._poll)
+            if not self.closed:
+                self.root.after(120, self._poll)
 
         # ---------------- Foydalanuvchi harakatlari ----------------
 
@@ -321,6 +326,7 @@ def run_gui() -> int:
                     "⏳ To'xtatilmoqda va Render'dagi bot qayta yoqilmoqda...",
                 )
             else:
+                self.closed = True
                 self.root.destroy()
 
         # ---------------- Botni boshqarish (controller thread) ----------------
