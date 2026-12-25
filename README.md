@@ -15,8 +15,9 @@ parol himoyasi hamda uyqu rejimi mavjud.
   - **Username topilmasa:** kontakt saqlanadi, AI (yoki zaxira generator) kulgili taxallus o'ylab topadi
     va kontakt kartasi faqat shu kulgili nom bilan qaytarib yuboriladi; qo'shimcha ravishda bitta
     «👤 Lichkasini ochish» tugmasi beriladi. Chatda asl (Telegram) ismi ko'rsatilmaydi.
-  - Agar raqam orqali Telegram'da ro'yxatdan o'tilmagan bo'lsa yoki hisob mavjud bo'lmasa, Telegram
-    «Bu nomerga Telegram ochilmagan» deb ko'rsatadi (bot buni oldindan bila olmaydi).
+  - Agar raqam Telegram'da ro'yxatdan o'tmagan bo'lsa, tugma bosilganda Telegram
+    «Bu nomerga Telegram ochilmagan» yoki «Пользователь … не найден» deb xabar beradi — bu
+    raqamda Telegram hisobi yo'qligini bildiradi (bot buni oldindan bila olmaydi).
 - **Telefon raqami (matn ko'rinishida)**
   - Raqam **vaqti bilan bugungi hisobotga qo'shiladi** (kontakt kartasi yuborilmaydi, yangi
     kulgili nom berilmaydi).
@@ -27,8 +28,9 @@ parol himoyasi hamda uyqu rejimi mavjud.
     ma'lumot sifatida ham saqlanadi va hisobotda `🔗 Lichkasi: @username` ko'rinadi.
   - Ism ham, username ham topilmasa ham raqam hisobotda qoladi (sarlavhada raqamning o'zi
     turadi) va bitta «👤 Lichkasini ochish» tugmasi (`https://t.me/+<raqam>?profile`) beriladi;
-    nomer Telegram'da ro'yxatdan o'tmagan bo'lsa, Telegram «Bu nomerga Telegram ochilmagan» deb
-    ko'rsatadi.
+    nominal kamida 10 xonali bo'lishi kerak; Telegram'da ro'yxatdan o'tmagan raqamlar uchun
+    tugma bosilganda Telegram «Bu nomerga Telegram ochilmagan» yoki «Пользователь … не найден» deb
+    xabar beradi (bot buni oldindan bila olmaydi).
   - Telegram Bot API telefon raqamidan username'ni to'g'ridan-to'g'ri aniqlay olmaydi; telefon
     havolasi raqam egasining maxfiylik sozlamalariga bog'liq.
 - **Parol himoyasi** — botdan foydalanish uchun parol so'raladi (`BOT_PASSWORD`). Noto'g'ri

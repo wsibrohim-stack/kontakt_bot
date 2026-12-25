@@ -647,9 +647,9 @@ async def process_contact(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
         + f"📞 Telefon: <code>{e(phone)}</code>\n\n"
         + "😄 Saqlab qo'ydim va kulgili nom berdim:\n"
         + f"{icon} <b>{e(funny or '')}</b>\n\n"
-        + "👆 <i>Lichkasini ochish uchun tugmani bosing. Agar bu nomer orqali Telegram'da "
-        + "ro'yxatdan o'tilmagan bo'lsa yoki hisob mavjud bo'lmasa, Telegram "
-        + "«Bu nomerga Telegram ochilmagan» deb ko'rsatadi.</i>"
+        + "👆 <i>Lichkasini ochish uchun tugmani bosing. Agar bu raqam Telegram'da "
+        + "ro'yxatdan o'tmagan bo'lsa, Telegram «Bu nomerga Telegram ochilmagan» yoki "
+        + "«Пользователь … не найден» deb ko'rsatadi.</i>"
     )
     await message.reply_text(
         text, parse_mode=ParseMode.HTML, reply_markup=phone_buttons(phone),
@@ -759,12 +759,13 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         + "🔗 Username: <i>aniqlanmadi</i>\n"
         + time_line
         + "\n👆 Lichkasini ochish uchun quyidagi tugmani bosing.\n\n"
-        + "ℹ️ <b>Eslatma:</b> agar bu nomer orqali Telegram'da ro'yxatdan o'tilmagan "
-        + "bo'lsa yoki hisob mavjud bo'lmasa, Telegram «Bu nomerga Telegram ochilmagan» "
-        + "deb ko'rsatadi.\n"
-        + "🤖 <i>Telegram Bot API raqam egasining ismini va username'ini bermaydi — "
-        + "ular faqat ilgari saqlangan kontaktlardan yoki ochiq t.me sahifasidan "
-        + "aniqlanadi.</i>\n"
+        + "ℹ️ <b>Eslatma:</b> agar bu raqam Telegram'da ro'yxatdan o'tmagan bo'lsa, "
+        + "tugmani bosganda Telegram «Bu nomerga Telegram ochilmagan» yoki "
+        + "«Пользователь " + e(phone) + " не найден» deb xabar beradi — bu raqamda "
+        + "Telegram hisobi yo'qligini bildiradi.\n"
+        + "🤖 <i>Bot buni oldindan bila olmaydi: raqamning Telegram'da bor-yo'qligini "
+        + "faqat Telegram'ning o'zi aniqlaydi. Ism yoki username esa ilgari saqlangan "
+        + "kontaktlardan hamda ochiq t.me sahifasidan topiladi.</i>\n"
         + saved_line
     )
     await message.reply_text(

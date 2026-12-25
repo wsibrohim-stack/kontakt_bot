@@ -335,7 +335,7 @@ async def test_contact_without_username():
     text, kwargs = msg.replies[0]
     assert "kulgili nom" in text and "username topilmadi" not in text
     assert "Vali Karimov" not in text and "Asl ismi" not in text
-    assert "Telegram ochilmagan" in text
+    assert "Telegram ochilmagan" in text and "не найден" in text
     buttons = kwargs["reply_markup"].inline_keyboard
     assert len(buttons) == 1 and len(buttons[0]) == 1
     assert buttons[0][0].text == "👤 Lichkasini ochish"
@@ -411,7 +411,8 @@ async def test_phone_text_lookup():
         assert "+998905554433" in text
         assert "hisobotga" in text and "14:05" in text
         assert "qo'shilmadi" not in text
-        assert "Telegram ochilmagan" in text and "ro'yxatdan o'tilmagan" in text
+        assert "Telegram ochilmagan" in text and "ro'yxatdan o'tmagan" in text
+        assert "не найден" in text and "+998905554433" in text
         buttons = kwargs["reply_markup"].inline_keyboard
         urls = [b.url for row_ in buttons for b in row_]
         assert urls == ["https://t.me/+998905554433?profile"]
