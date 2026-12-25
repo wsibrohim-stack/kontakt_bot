@@ -79,8 +79,9 @@ AI_SYSTEM_PROMPT = (
     "dalda ber, savol bersa — do'stona va tushunarli javob ber. Odatda «siz» deb murojaat qil, "
     "agar u «sen» desa, sen ham «sen»ga o'tishing mumkin. "
     "Javoblaring qisqa va lo'nda bo'lsin (odatda 2–5 gap), faqat kerak bo'lsagina uzunroq tushuntir. "
-    "Suhbatni davom ettirish uchun ba'zan o'rinli savol ber yoki o'z fikringni qo'sh; emojilardan "
-    "me'yorida (1–2 ta) foydalan. "
+    "Suhbatni davom ettirish uchun ba'zan o'rinli savol ber yoki o'z fikringni qo'sh; har javobda "
+    "kayfiyatga mos 1–2 ta emojidan albatta foydalan (masalan 😊, 😄, 🤔, 🙌, 🔥, ❤️). "
+    "👍 (bosh barmoq yuqori) emojisini hech qachon ishlatma — na o'zing, na boshqa ko'rinishda. "
     "Aniq ma'lumot, fakt yoki maslahat so'ralsa — to'g'ri va ishonchli javob ber; bilmagan narsangni "
     "to'qib chiqarma, xotirjam tan ol. "
     "Faqat oddiy matn yoz: HTML, Markdown belgilari (qalin matn, sarlavha, jadval, kod bloki) ishlatma."
@@ -92,6 +93,18 @@ FUNNY_SYSTEM_PROMPT = (
 )
 
 AI_HISTORY: dict[int, list[dict]] = {}
+
+# AI javoblarida umuman ishlatilishi mumkin bo'lmagan emoji (bosh barmoq yuqori + rang variantlari)
+_FORBIDDEN_EMOJI_RE = re.compile(r"👍[\ufe0f\U0001F3FB-\U0001F3FF]*")
+
+
+def clean_ai_answer(text: str) -> str:
+    """AI javobidan 👍 emojisini olib tashlaydi va ortiqcha bo'shliqlarni tozalaydi."""
+    cleaned = _FORBIDDEN_EMOJI_RE.sub("", text or "")
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"[ \t]+([,.!?;:])", r"\1", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
 
 _LAST_AI_ERROR_TEXT = (
     "⚠️ Kechirasiz, hozir sun'iy intellekt bilan bog'lanib bo'lmadi. "
@@ -204,26 +217,22 @@ async def resolve_username(bot, contact) -> str:
     return username
 
 
-def phone_links(phone: str) -> tuple[str | None, str | None]:
-    """Raqam bo'yicha Telegram havolalari: (lichka/profil, chat)."""
+def phone_profile_url(phone: str) -> str | None:
+    """Raqam bo'yicha Telegram profil (lichka) havolasi: t.me/+raqam?profile."""
     digits = re.sub(r"\D", "", phone or "")
     if len(digits) < 10:
-        return None, None
-    return f"https://t.me/+{digits}?profile", f"https://t.me/+{digits}"
+        return None
+    return f"https://t.me/+{digits}?profile"
 
 
 def phone_buttons(phone: str, username: str | None = None) -> InlineKeyboardMarkup | None:
-    """Raqam uchun inline tugmalar: username bo'lsa t.me/username, bo'lmasa t.me/+raqam."""
-    rows: list[list[InlineKeyboardButton]] = []
-    if username:
-        rows.append([InlineKeyboardButton(
-            "👤 Lichkasini ochish", url=f"https://t.me/{username}")])
-    profile_url, chat_url = phone_links(phone)
-    if profile_url:
-        label = "📞 Telefon orqali ochish" if username else "👤 Lichkasini ochish"
-        rows.append([InlineKeyboardButton(label, url=profile_url)])
-        rows.append([InlineKeyboardButton("💬 Chatga yozish", url=chat_url)])
-    return InlineKeyboardMarkup(rows) if rows else None
+    """Bitta «👤 Lichkasini ochish» tugmasi: username bo'lsa t.me/username, bo'lmasa t.me/+raqam?profile."""
+    url = f"https://t.me/{username}" if username else phone_profile_url(phone)
+    if not url:
+        return None
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("👤 Lichkasini ochish", url=url)]]
+    )
 
 
 class PhoneTextFilter(filters.MessageFilter):
@@ -567,13 +576,12 @@ async def process_contact(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
     icon = funny_names.emoji_for(funny or "")
     text = (
         head
-        + f"👤 Asl ismi: <b>{e(original_name)}</b>\n"
-        + f"📞 Telefon: <code>{e(phone)}</code>\n"
-        + "🔗 Lichkasi: <i>username topilmadi</i>\n\n"
+        + f"📞 Telefon: <code>{e(phone)}</code>\n\n"
         + "😄 Saqlab qo'ydim va kulgili nom berdim:\n"
         + f"{icon} <b>{e(funny or '')}</b>\n\n"
-        + "👆 <i>Lichkasini telefon raqami orqali ochish uchun tugmadan foydalaning "
-        + "(raqam egasining maxfiylik sozlamalariga bog'liq).</i>"
+        + "👆 <i>Lichkasini ochish uchun tugmani bosing. Agar bu nomer orqali Telegram'da "
+        + "ro'yxatdan o'tilmagan bo'lsa yoki hisob mavjud bo'lmasa, Telegram "
+        + "«Bu nomerga Telegram ochilmagan» deb ko'rsatadi.</i>"
     )
     await message.reply_text(
         text, parse_mode=ParseMode.HTML, reply_markup=phone_buttons(phone),
@@ -609,13 +617,12 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     Avval shu foydalanuvchi ilgari kontakt kartasi orqali yuborgan raqamlar orasidan
     username qidiriladi. Topilsa — @username va lichkasi havolasi beriladi.
-    Topilmasa — Telegram'ning telefon raqami havolasi (t.me/+raqam) orqali
-    lichkasini ochish tugmalari yuboriladi.
+    Topilmasa — bitta «👤 Lichkasini ochish» tugmasi (t.me/+raqam?profile) yuboriladi.
     """
     user = update.effective_user
     message = update.effective_message
     phone = normalize_phone(message.text or "")
-    profile_url, _chat_url = phone_links(phone)
+    profile_url = phone_profile_url(phone)
     e = html.escape
 
     if not profile_url:
@@ -649,11 +656,14 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         head
         + phone_line
         + "🔗 Username: <i>aniqlanmadi</i>\n\n"
-        + "👆 Quyidagi tugmalar orqali lichkasini oching yoki chatga yozing.\n"
-        + "<i>Havola raqam egasining Telegram maxfiylik sozlamalariga ruxsat bersa ishlaydi.</i>\n\n"
-        + "ℹ️ <b>Eslatma:</b> bot orqali telefon raqamidan username'ni avtomatik "
-        + "aniqlab bo'lmaydi. Agar shu raqam ilgari <b>kontakt kartasi</b> sifatida "
-        + "yuborilgan bo'lsa va username topilgan bo'lsa — u yuqorida ko'rsatiladi.\n"
+        + "👆 Lichkasini ochish uchun quyidagi tugmani bosing.\n\n"
+        + "ℹ️ <b>Eslatma:</b> agar bu nomer orqali Telegram'da ro'yxatdan o'tilmagan "
+        + "bo'lsa yoki hisob mavjud bo'lmasa, Telegram «Bu nomerga Telegram ochilmagan» "
+        + "deb ko'rsatadi.\n\n"
+        + "🤖 <i>Telegram Bot API orqali raqamning Telegram'da mavjudligini oldindan "
+        + "tekshirib bo'lmaydi — buni faqat tugma orqali Telegram'ning o'zi aniqlaydi. "
+        + "Username esa siz ilgari kontakt kartasi orqali yuborgan raqamlar orasidan "
+        + "tekshiriladi.</i>\n"
         + "💾 <i>Bu raqam kontaktlar ro'yxatiga qo'shilmadi.</i>"
     )
     await message.reply_text(
@@ -830,6 +840,10 @@ async def ai_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         log.warning("AI chat xatosi: %s", _short(exc))
         await message.reply_text(_LAST_AI_ERROR_TEXT, reply_markup=ai_exit_keyboard())
         return
+
+    answer = clean_ai_answer(answer)
+    if not answer:
+        answer = "😊"
 
     history = history + [
         {"role": "user", "content": question},

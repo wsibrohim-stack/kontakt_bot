@@ -35,7 +35,7 @@ UZ_WEEKDAYS = [
     "Dushanba", "Seshanba", "Chorshanba", "Payshanba", "Juma", "Shanba", "Yakshanba",
 ]
 
-HEADERS = ["№", "Nomi", "Asl ismi", "Telefon raqam", "Telegram (lichkasi)", "Qo'shilgan vaqt"]
+HEADERS = ["№", "Nomi", "Telefon raqam", "Telegram (lichkasi)", "Qo'shilgan vaqt"]
 
 REPORT_LIMIT = 3500  # Telegram 4096 belgidan himoya uchun zaxira chegara
 
@@ -86,18 +86,32 @@ def _username(row: dict) -> str:
     return (row.get("username") or "").strip().lstrip("@")
 
 
+def export_name(row: dict) -> str:
+    """Fayl uchun ism: Telegram ismi (yoki username), qavs ichida kulgili nom.
+
+    Misollar:
+      • kulgili nom bor: "Vali Karimov (Tarvuzquloq)"
+      • username bor:    "Ali Valiyev" (username alohida ustunda)
+    """
+    original = (row.get("original_name") or "").strip()
+    funny = (row.get("funny_name") or "").strip()
+    username = _username(row)
+    if funny:
+        if original and original != "Noma'lum" and original.lower() != funny.lower():
+            return f"{original} ({funny})"
+        return funny
+    if original and original != "Noma'lum":
+        return original
+    return f"@{username}" if username else (original or "Noma'lum")
+
+
 def _table_rows(rows: list[dict]) -> list[list[str]]:
-    """Eksport jadvallari uchun qatorlar: №, Nomi, Asl ismi, Telefon, Lichkasi, Vaqt."""
+    """Eksport jadvallari uchun qatorlar: №, Nomi, Telefon, Lichkasi, Vaqt."""
     out: list[list[str]] = []
     for i, r in enumerate(rows, 1):
-        name = display_name(r)
-        original = (r.get("original_name") or "").strip()
-        funny = bool((r.get("funny_name") or "").strip())
-        asl = original if (funny and original and original != name) else "—"
         out.append([
             str(i),
-            name,
-            asl or "—",
+            export_name(r),
             (r.get("phone") or "—").strip(),
             f"@{_username(r)}" if _username(r) else "—",
             format_time(r.get("created_at") or ""),
@@ -112,7 +126,6 @@ def _table_rows(rows: list[dict]) -> list[list[str]]:
 def _entry_block(index: int, row: dict) -> str:
     e = html.escape
     name = display_name(row)
-    orig = (row.get("original_name") or "").strip() or "—"
     uname = _username(row)
     phone = e((row.get("phone") or "—").strip())
     time_txt = e(format_time(row.get("created_at") or ""))
@@ -123,7 +136,7 @@ def _entry_block(index: int, row: dict) -> str:
         return (
             f"<b>{index}.</b> {icon} <b>{e(name)}</b> — 🕒 <b>{time_txt}</b>\n"
             f"📞 <code>{phone}</code>\n"
-            f"📝 Asl ismi: {e(orig)}  •  🔗 Lichkasi: yo'q"
+            f"🔗 Lichkasi: yo'q"
         )
     return (
         f"<b>{index}.</b> 👤 <b>{e(name)}</b> — 🕒 <b>{time_txt}</b>\n"
@@ -192,23 +205,23 @@ def build_help(sleep_enabled: bool, sleep_start: str, sleep_end: str,
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
         "📇 <b>Kontakt kartasi yuborish:</b>\n"
         "📎 (skrepka) → Kontakt → kerakli odamni tanlang:\n"
-        "• 🔗 Lichkasi (username) topilsa — @username va lichkasini ochish havolasini beraman;\n"
-        "• 😄 Lichkasi topilmasa — kontaktni saqlab, kulgili nom bilan qaytarib beraman "
-        "(lichkasini telefon orqali ochish tugmasi bilan).\n\n"
+        "• 🔗 Lichkasi (username) topilsa — @username va «Lichkasini ochish» havolasini beraman;\n"
+        "• 😄 Lichkasi topilmasa — kontaktni saqlab, chatda faqat kulgili nom bilan qaytarib "
+        "beraman (lichkasini ochish uchun bitta tugma bilan).\n\n"
         "📞 <b>Telefon raqami yozish (matn):</b>\n"
         "Shunchaki raqam yozsangiz — u <b>kontaktga saqlanmaydi</b>. Bot siz ilgari "
         "kontakt kartasi orqali yuborgan raqamlar orasidan username'ni tekshiradi; "
-        "topilsa @username'ni, topilmasa lichkasini ochish uchun "
-        "<code>t.me/+raqam</code> havolasini beradi.\n"
-        "ℹ️ <i>Telegram Bot API telefon raqamidan username'ni to'g'ridan-to'g'ri "
-        "aniqlab bera olmaydi — havola raqam egasining maxfiylik sozlamalariga bog'liq.</i>\n\n"
+        "topilsa @username'ni, topilmasa bitta «👤 Lichkasini ochish» tugmasini beradi.\n"
+        "ℹ️ <i>Agar bu nomer orqali Telegram'da ro'yxatdan o'tilmagan bo'lsa yoki hisob "
+        "mavjud bo'lmasa, Telegram «Bu nomerga Telegram ochilmagan» deb ko'rsatadi.</i>\n\n"
         "📊 <b>Hisobot:</b>\n"
-        "«📊 Hisobot» tugmasini bosing — bugun saqlangan barcha kontaktlar nomi va "
-        "vaqti bilan ro'yxat bo'lib chiqadi. Ro'yxat tagidagi tugmalar orqali uni "
-        "<b>Excel</b>, <b>Word</b> yoki <b>PDF</b> faylga aylantirish mumkin.\n\n"
+        "«📊 Hisobot» tugmasini bosing — bugungi kontaktlar ro'yxati chiqadi: kulgili nomli "
+        "kontaktlar chatda faqat kulgili nomi bilan ko'rinadi. Ro'yxat tagidagi tugmalar "
+        "orqali uni <b>Excel</b>, <b>Word</b> yoki <b>PDF</b> faylga aylantirish mumkin.\n\n"
         "📎 <b>Fayl so'rash:</b>\n"
         "«excel», «word», «pdf» yoki «hujjat» deb yozsangiz ham bugungi hisobotni "
-        "shu formatda fayl qilib beraman.\n\n"
+        "shu formatda fayl qilib beraman. Faylda esa Telegram ismi yoki username, "
+        "qavs ichida esa kulgili nom ko'rsatiladi.\n\n"
         f"{ai_line}\n\n"
         f"{sleep_line}\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -266,21 +279,23 @@ def export_xlsx(rows: list[dict], day: str) -> bytes:
             cell.font = Font(name="Calibri", size=10, bold=(col == 2),
                              color="0F172A")
             cell.alignment = Alignment(
-                horizontal="center" if col in (1, 6) else "left",
-                vertical="center", wrap_text=col in (2, 3, 5),
+                horizontal="center" if col in (1, 5) else "left",
+                vertical="center", wrap_text=col in (2, 4),
             )
             if i % 2 == 0:
                 cell.fill = PatternFill("solid", fgColor="F0F7F6")
             cell.border = border
-            if col == 4:
+            if col == 3:
                 cell.number_format = "@"
 
-    widths = [6, 27, 27, 22, 25, 19]
+    widths = [6, 40, 22, 25, 19]
     for idx, width in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(idx)].width = width
 
     ws.freeze_panes = f"A{header_row + 1}"
-    ws.auto_filter.ref = f"A{header_row}:F{header_row + max(1, len(data))}"
+    ws.auto_filter.ref = (
+        f"A{header_row}:{get_column_letter(cols)}{header_row + max(1, len(data))}"
+    )
 
     bio = io.BytesIO()
     wb.save(bio)
@@ -350,7 +365,7 @@ def export_docx(rows: list[dict], day: str) -> bytes:
     table.style = "Table Grid"
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     table.autofit = False
-    widths = [Cm(0.9), Cm(4.0), Cm(3.9), Cm(3.5), Cm(3.2), Cm(1.9)]
+    widths = [Cm(0.9), Cm(5.9), Cm(3.8), Cm(3.6), Cm(3.2)]
 
     hdr = table.rows[0].cells
     for i, title in enumerate(HEADERS):
@@ -365,7 +380,7 @@ def export_docx(rows: list[dict], day: str) -> bytes:
         for i, value in enumerate(values):
             _docx_cell_text(
                 cells[i], value, bold=(i == 1),
-                align=WD_ALIGN_PARAGRAPH.CENTER if i in (0, 5) else WD_ALIGN_PARAGRAPH.LEFT,
+                align=WD_ALIGN_PARAGRAPH.CENTER if i in (0, 4) else WD_ALIGN_PARAGRAPH.LEFT,
             )
             cells[i].vertical_alignment = WD_ALIGN_VERTICAL.CENTER
             cells[i].width = widths[i]
@@ -454,11 +469,10 @@ def export_pdf(rows: list[dict], day: str) -> bytes:
             P(values[1], cell_bold),
             P(values[2], cell_style),
             P(values[3], cell_style),
-            P(values[4], cell_style),
-            P(values[5], cell_center),
+            P(values[4], cell_center),
         ])
 
-    col_widths = [9 * mm, 37 * mm, 38 * mm, 36 * mm, 37 * mm, 21 * mm]  # 178 mm
+    col_widths = [9 * mm, 59 * mm, 37 * mm, 41 * mm, 32 * mm]  # 178 mm
     table = Table(data, colWidths=col_widths, repeatRows=1)
     commands = [
         ("BACKGROUND", (0, 0), (-1, 0), teal),
@@ -480,7 +494,10 @@ def export_pdf(rows: list[dict], day: str) -> bytes:
         table,
         Spacer(1, 10),
         Paragraph(
-            xml_escape("Izoh: \"Asl ismi\" faqat kulgili nom berilgan kontaktlar uchun ko'rsatiladi."),
+            xml_escape(
+                "Izoh: qavs ichidagi nom — botning kulgili taxallusi; "
+                "username bo'lsa, u «Telegram (lichkasi)» ustunida ko'rsatiladi."
+            ),
             note_style,
         ),
     ]

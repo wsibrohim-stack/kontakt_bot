@@ -239,6 +239,16 @@ def test_phone_helpers():
     assert bot.is_phone_text("call me +998901234567") is False
     assert bot.is_phone_text("") is False
 
+    assert bot.phone_profile_url("+998901234567") == "https://t.me/+998901234567?profile"
+    assert bot.phone_profile_url("12345") is None
+    kb = bot.phone_buttons("+998901234567")
+    assert len(kb.inline_keyboard) == 1 and len(kb.inline_keyboard[0]) == 1
+    assert kb.inline_keyboard[0][0].text == "👤 Lichkasini ochish"
+    assert kb.inline_keyboard[0][0].url == "https://t.me/+998901234567?profile"
+    kb2 = bot.phone_buttons("+998901234567", "ali_uz")
+    assert kb2.inline_keyboard[0][0].url == "https://t.me/ali_uz"
+    assert kb2.inline_keyboard[0][0].text == "👤 Lichkasini ochish"
+
 
 def test_funny_names():
     used: set[str] = set()
@@ -323,13 +333,17 @@ async def test_contact_without_username():
 
     assert len(msg.replies) == 1
     text, kwargs = msg.replies[0]
-    assert "kulgili nom" in text and "username topilmadi" in text
-    urls = [b.url for row in kwargs["reply_markup"].inline_keyboard for b in row]
-    assert "https://t.me/+998902223344?profile" in urls
-    assert "https://t.me/+998902223344" in urls
+    assert "kulgili nom" in text and "username topilmadi" not in text
+    assert "Vali Karimov" not in text and "Asl ismi" not in text
+    assert "Telegram ochilmagan" in text
+    buttons = kwargs["reply_markup"].inline_keyboard
+    assert len(buttons) == 1 and len(buttons[0]) == 1
+    assert buttons[0][0].text == "👤 Lichkasini ochish"
+    assert buttons[0][0].url == "https://t.me/+998902223344?profile"
     assert len(msg.contacts_sent) == 1
     card = msg.contacts_sent[0]
     assert card["phone_number"] == "+998902223344"
+    assert "last_name" not in card
 
     day = config.now_local().strftime("%Y-%m-%d")
     rows = db.get_contacts_for_day(43, day)
@@ -363,12 +377,11 @@ async def test_phone_text_lookup():
     text, kwargs = msg.replies[0]
     assert "+998905554433" in text
     assert "qo'shilmadi" in text and "username" in text.lower()
+    assert "Telegram ochilmagan" in text and "ro'yxatdan o'tilmagan" in text
     buttons = kwargs["reply_markup"].inline_keyboard
     urls = [b.url for row in buttons for b in row]
-    assert urls == [
-        "https://t.me/+998905554433?profile",
-        "https://t.me/+998905554433",
-    ]
+    assert urls == ["https://t.me/+998905554433?profile"]
+    assert all(b.text == "👤 Lichkasini ochish" for row in buttons for b in row)
     assert kwargs.get("parse_mode") == "HTML"
 
     # 2) Ilgari kontakt kartasi orqali username'i topilgan raqam qayta yozilsa —
@@ -383,8 +396,7 @@ async def test_phone_text_lookup():
     text2, kwargs2 = msg2.replies[0]
     assert "@ali_uz" in text2 and "+998907654321" in text2
     urls2 = [b.url for row in kwargs2["reply_markup"].inline_keyboard for b in row]
-    assert urls2[0] == "https://t.me/ali_uz"
-    assert "https://t.me/+998907654321?profile" in urls2
+    assert urls2 == ["https://t.me/ali_uz"]
     assert msg2.contacts_sent == []
 
     # 3) Boshqa foydalanuvchining saqlangan kontakti ko'rinmaydi
@@ -424,13 +436,28 @@ async def test_resolve_username_vcard():
 
 async def test_report_and_callbacks():
     fresh_db()
+
+    # 0) Faylda ism formati: Telegram ismi (kulgili nom) yoki username
+    assert reports.export_name({
+        "original_name": "Vali Karimov", "funny_name": "Tarvuzquloq", "username": None,
+    }) == "Vali Karimov (Tarvuzquloq)"
+    assert reports.export_name({
+        "original_name": "Ali Valiyev", "funny_name": None, "username": "ali_uz",
+    }) == "Ali Valiyev"
+    assert reports.export_name({
+        "original_name": "Noma'lum", "funny_name": "Tarvuzquloq", "username": None,
+    }) == "Tarvuzquloq"
+    assert reports.export_name({
+        "original_name": "", "funny_name": None, "username": "ali_uz",
+    }) == "@ali_uz"
+
     # Bir xil kunda ikki kontakt: biri kulgili nomli, biri username'li
     db.save_contact(
         42, "+998901234567", 'Ali <Valiyev> & "Co"', None, "Tarvuzquloq",
         None, "2026-12-25", "2026-12-25 09:05:00",
     )
     db.save_contact(
-        42, "+998907654321", "Oqila Karimova", "ali_uz", None,
+        42, "+998907654321", 'Oqila <Karimova> & "Co"', "ali_uz", None,
         111, "2026-12-25", "2026-12-25 14:25:00",
     )
     fixed = datetime(2026, 12, 25, 15, 0, 0, tzinfo=config.TZ)
@@ -447,9 +474,12 @@ async def test_report_and_callbacks():
         assert "BUGUNGI KONTAKTLAR HISOBOTI" in text
         assert "25-dekabr 2026, Juma" in text
         assert "Jami: <b>2 ta kontakt</b>" in text
+        # Chat hisobotida kulgili nomli kontakt FAQAT kulgili nomi bilan (asl ismsiz)
         assert "Tarvuzquloq" in text and "09:05" in text
-        assert "Oqila Karimova" in text and "14:25" in text and "@ali_uz" in text
-        assert "&lt;Valiyev&gt; &amp;" in text and "<Valiyev>" not in text
+        assert "Vali" not in text and "Asl ismi" not in text
+        assert "Oqila &lt;Karimova&gt; &amp; &quot;Co&quot;" in text
+        assert "14:25" in text and "@ali_uz" in text
+        assert "<Karimova>" not in text
         assert "Fayl ko'rinishida" in text
         kb = kwargs["reply_markup"].inline_keyboard
         assert kb[0][0].callback_data == "exp:xlsx:2026-12-25"
@@ -475,16 +505,22 @@ async def test_report_and_callbacks():
                 flat = " | ".join(
                     str(c.value) for row in ws.iter_rows() for c in row if c.value is not None
                 )
-                assert "Tarvuzquloq" in flat and "Oqila Karimova" in flat
-                assert "@ali_uz" in flat and "09:05" in flat
+                # Faylda: Telegram ismi (qavs ichida kulgili nom) yoki username
+                assert 'Ali <Valiyev> & "Co" (Tarvuzquloq)' in flat
+                assert 'Oqila <Karimova> & "Co"' in flat
+                assert "@ali_uz" in flat and "09:05" in flat and "14:25" in flat
+                assert "Asl ismi" not in flat
                 assert ws.max_row == 6  # 4 sarlavha qatori + 2 kontakt
+                assert ws.max_column == 5
             elif fmt == "docx":
                 d = Document(io.BytesIO(data))
                 table = d.tables[0]
                 assert len(table.rows) == 3
                 cells = " | ".join(c.text for row in table.rows for c in row.cells)
-                assert "Tarvuzquloq" in cells and "Oqila Karimova" in cells
+                assert 'Ali <Valiyev> & "Co" (Tarvuzquloq)' in cells
+                assert 'Oqila <Karimova> & "Co"' in cells
                 assert "@ali_uz" in cells and "09:05" in cells
+                assert "Asl ismi" not in cells
             else:
                 assert data.startswith(b"%PDF")
                 assert data.rstrip().endswith(b"%%EOF")
@@ -567,8 +603,11 @@ def test_report_chunking_and_exports():
         if fmt == "xlsx":
             ws = load_workbook(io.BytesIO(data)).active
             assert ws.max_row == 4 + 60
+            assert ws.max_column == 5
             assert ws.cell(row=5, column=2).value == "Asl Ism 1"
-            assert ws.cell(row=5, column=5).value == "@user_1"
+            assert ws.cell(row=5, column=3).value == "+998900000001"
+            assert ws.cell(row=5, column=4).value == "@user_1"
+            assert ws.cell(row=5, column=5).value == "09:07"
         elif fmt == "docx":
             d = Document(io.BytesIO(data))
             assert len(d.tables[0].rows) == 61
@@ -598,7 +637,7 @@ async def test_ai_mode():
             "question": question, "system": system,
             "history": list(history or []), "max_tokens": max_tokens,
         })
-        return f"Javob: {question}"
+        return f"Javob: {question} 👍"
 
     # 1) AI o'chirilgan bo'lsa
     with patch(ai, "enabled", lambda: False):
@@ -624,16 +663,24 @@ async def test_ai_mode():
         assert "Legenda" in calls[0]["system"]
         assert "sun'iy intellekt" in calls[0]["system"]
         assert "oddiy odamdek" in calls[0]["system"]
+        assert "emojidan albatta foydalan" in calls[0]["system"]
+        assert "👍" in calls[0]["system"] and "hech qachon ishlatma" in calls[0]["system"]
+        # AI javobidagi 👍 olib tashlanadi, boshqa emojilar qoladi
         assert q1.replies[-1][0] == "Javob: Salom, sen kimsan?"
+        assert "👍" not in q1.replies[-1][0]
         assert q1.replies[-1][1]["reply_markup"].inline_keyboard[0][0].callback_data == "ai:off"
+        assert bot.clean_ai_answer("Zo'r ish 👍🏻! Davom eting 👍") == "Zo'r ish! Davom eting"
+        assert bot.clean_ai_answer("👍") == ""
+        assert bot.clean_ai_answer("Salom 😊 👍🏿") == "Salom 😊"
 
-        # 4) Tarix uzatilishi
+        # 4) Tarix uzatilishi (tarixga ham tozalangan javob yoziladi)
         q2 = FakeMessage(text="Yana bir savol")
         await bot.on_text(FakeUpdate(message=q2, user=FakeUser(uid=uid)), ctx)
         assert len(calls) == 2
         hist = calls[1]["history"]
         assert [m["role"] for m in hist] == ["user", "assistant"]
         assert hist[0]["content"] == "Salom, sen kimsan?"
+        assert hist[1]["content"] == "Javob: Salom, sen kimsan?"
 
     # 5) AI xatosi
     async def failing_ask(*args, **kwargs):

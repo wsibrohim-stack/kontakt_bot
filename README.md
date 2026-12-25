@@ -13,13 +13,17 @@ hamda uyqu rejimi mavjud.
     `X-TELEGRAM-USERNAME` ham tekshiriladi.
   - **Username topilsa:** ism, telefon va `@username` (hamda «Lichkasini ochish» tugmasi) yuboriladi.
   - **Username topilmasa:** kontakt saqlanadi, AI (yoki zaxira generator) kulgili taxallus o'ylab topadi
-    va kontakt kartasi shu nom bilan qaytarib yuboriladi; qo'shimcha ravishda telefon raqami orqali
-    lichkasini ochish tugmasi beriladi.
+    va kontakt kartasi faqat shu kulgili nom bilan qaytarib yuboriladi; qo'shimcha ravishda bitta
+    «👤 Lichkasini ochish» tugmasi beriladi. Chatda asl (Telegram) ismi ko'rsatilmaydi.
+  - Agar raqam orqali Telegram'da ro'yxatdan o'tilmagan bo'lsa yoki hisob mavjud bo'lmasa, Telegram
+    «Bu nomerga Telegram ochilmagan» deb ko'rsatadi (bot buni oldindan bila olmaydi).
 - **Telefon raqami (matn ko'rinishida)**
   - Kontaktga **saqlanmaydi** va kulgili nom berilmaydi.
   - Avval shu foydalanuvchi ilgari kontakt kartasi orqali yuborgan raqamlar orasidan username
     tekshiriladi: topilsa `@username` va uning havolasi ko'rsatiladi.
-  - Topilmasa `https://t.me/+<raqam>` (profil / chat) havolasi tugma qilib beriladi.
+  - Topilmasa bitta «👤 Lichkasini ochish» tugmasi (`https://t.me/+<raqam>?profile`) beriladi;
+    nomer Telegram'da ro'yxatdan o'tmagan bo'lsa, Telegram «Bu nomerga Telegram ochilmagan» deb
+    ko'rsatadi.
   - Telegram Bot API telefon raqamidan username'ni to'g'ridan-to'g'ri aniqlay olmaydi; telefon
     havolasi raqam egasining maxfiylik sozlamalariga bog'liq.
 - **Parol himoyasi** — botdan foydalanish uchun parol so'raladi (`BOT_PASSWORD`). Noto'g'ri
@@ -30,13 +34,18 @@ hamda uyqu rejimi mavjud.
 - **Asosiy menyu**
   - `🧠 Intellekt` | `📊 Hisobot`
   - `❓ Yordam` — to'liq kenglikdagi katta tugma
-- **📊 Hisobot** — bugungi barcha kontaktlar ro'yxati: nomi, telefoni, lichkasi va qo'shilgan vaqti.
+- **📊 Hisobot** — bugungi kontaktlar ro'yxati: kulgili nomli kontaktlar chatda **faqat kulgili
+  nomi** bilan ko'rinadi; username'li kontaktlar ismi va `@username` bilan ko'rsatiladi.
   Hisobot chiroyli HTML dizaynda, 4096 belgidan uzun bo'lsa bir nechta xabarga bo'lib yuboriladi.
   Xabar tagida inline tugmalar: `📗 Excel`, `📝 Word`, `📄 PDF`, `❓ Yordam`.
 - **Fayl eksporti** — tugma bosilganda kontaktlar `kontaktlar_YYYY-MM-DD.xlsx/.docx/.pdf` fayl
-  ko'rinishida yuboriladi. Shuningdek chatga `excel`, `word`, `pdf` yoki `hujjat` deb yozish ham yetarli.
-- **🧠 Intellekt** — OpenAI-mos API orqali AI bilan suhbat. Tugma yoki `/ai` bilan yoqiladi,
-  qayta bosish, `⏹ Intellektdan chiqish` tugmasi yoki `/chiqish` bilan o'chiriladi.
+  ko'rinishida yuboriladi. Faylda ism ustunida **Telegram ismi yoki username** yoziladi, kulgili
+  nom esa qavs ichida bo'ladi (masalan, `Vali Karimov (Tarvuzquloq)`). Shuningdek chatga `excel`,
+  `word`, `pdf` yoki `hujjat` deb yozish ham yetarli.
+- **🧠 Intellekt** — OpenAI-mos API orqali AI bilan suhbat. Javoblarda o'rinli emojilar ishlatiladi,
+  lekin `👍` emojisi umuman ishlatilmaydi (model promptida taqiqlangan va javobdan avtomatik
+  tozalanadi). Tugma yoki `/ai` bilan yoqiladi, qayta bosish, `⏹ Intellektdan chiqish` tugmasi
+  yoki `/chiqish` bilan o'chiriladi.
 - **Uyqu rejimi** — har kuni `SLEEP_START`–`SLEEP_END` oralig'ida (standart **19:30–08:30**,
   `Asia/Tashkent`) bot xabarlarga javob bermaydi va kontaktlarni saqlamaydi.
 - **Bulutli zaxira** — Render'da ma'lumot yo'qolmasligi uchun kontaktlar GitHub'dagi maxfiy
