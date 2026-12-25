@@ -621,7 +621,9 @@ async def test_ai_mode():
         await bot.on_text(FakeUpdate(message=q1, user=FakeUser(uid=uid)), ctx)
         assert len(calls) == 1
         assert calls[0]["question"] == "Salom, sen kimsan?"
-        assert "Kontakt Bot" in calls[0]["system"]
+        assert "Legenda" in calls[0]["system"]
+        assert "sun'iy intellekt" in calls[0]["system"]
+        assert "oddiy odamdek" in calls[0]["system"]
         assert q1.replies[-1][0] == "Javob: Salom, sen kimsan?"
         assert q1.replies[-1][1]["reply_markup"].inline_keyboard[0][0].callback_data == "ai:off"
 
