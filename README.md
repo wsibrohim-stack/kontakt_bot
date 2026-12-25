@@ -75,7 +75,7 @@ python selftest.py
 ## Render'da joylashtirish
 
 Bot Render'da `kontakt-bot` nomli **Web Service** sifatida ishlaydi:
-`https://kontakt-bot.onrender.com/` (health-check `/`).
+`https://kontakt-bot-0esr.onrender.com/` (health-check `/`).
 
 - Build command: `pip install -r requirements.txt`
 - Start command: `python bot.py`

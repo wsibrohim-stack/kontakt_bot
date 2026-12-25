@@ -12,4 +12,4 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Render health-check
-        run: curl -fsS --max-time 90 --retry 2 --retry-delay 10 https://kontakt-bot.onrender.com/
+        run: curl -fsS --max-time 90 --retry 2 --retry-delay 10 https://kontakt-bot-0esr.onrender.com/
