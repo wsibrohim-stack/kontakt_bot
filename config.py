@@ -1,0 +1,77 @@
+# -*- coding: utf-8 -*-
+"""Bot sozlamalari.
+
+Qiymatlar qayerdan olinadi (ustuvorlik tartibida):
+  1) Hosting Environment Variables (Render va h.k.)
+  2) Loyiha papkasidagi .env fayli (gitga qo'shilmaydi)
+"""
+from __future__ import annotations
+
+import os
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def _load_dotenv(path: Path) -> None:
+    if not path.exists():
+        return
+    try:
+        for raw in path.read_text(encoding="utf-8-sig").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            if key and key not in os.environ:
+                os.environ[key] = value
+    except OSError:
+        pass
+
+
+_load_dotenv(BASE_DIR / ".env")
+
+
+def env(name: str, default: str = "") -> str:
+    return (os.environ.get(name) or default).strip()
+
+
+# --- Telegram ---
+BOT_TOKEN = env("BOT_TOKEN")  # @BotFather dan olinadi. Hech kimga bermang!
+
+# --- Vaqt ---
+TZ_NAME = env("BOT_TZ", "Asia/Tashkent")
+try:
+    TZ = ZoneInfo(TZ_NAME)
+except Exception:  # noqa: BLE001
+    TZ = ZoneInfo("Asia/Tashkent")
+    TZ_NAME = "Asia/Tashkent"
+
+# --- Ma'lumotlar bazasi ---
+DATA_DIR = Path(env("DATA_DIR", str(BASE_DIR / "data")))
+DB_PATH = DATA_DIR / "contacts.db"
+
+# --- Uyqu rejimi ---
+# "1" bo'lsa: SLEEP_START dan SLEEP_END gacha bot xabarlarga javob bermaydi.
+SLEEP_ENABLED = env("SLEEP_ENABLED", "1").lower() in ("1", "true", "yes", "ha", "on")
+SLEEP_START = env("SLEEP_START", "19:30")
+SLEEP_END = env("SLEEP_END", "08:30")
+
+# --- GitHub zaxira (ixtiyoriy, Render'da ma'lumot yo'qolmasligi uchun) ---
+GITHUB_BACKUP_TOKEN = env("GITHUB_BACKUP_TOKEN")
+GITHUB_BACKUP_REPO = env("GITHUB_BACKUP_REPO")
+GITHUB_BACKUP_PATH = env("GITHUB_BACKUP_PATH", "data/contacts.json")
+GITHUB_BACKUP_BRANCH = env("GITHUB_BACKUP_BRANCH", "main")
+
+
+def backup_enabled() -> bool:
+    return bool(GITHUB_BACKUP_TOKEN and GITHUB_BACKUP_REPO)
+
+
+def now_local() -> datetime:
+    return datetime.now(TZ)

@@ -1,0 +1,699 @@
+# -*- coding: utf-8 -*-
+"""Kontakt bot uchun avtomatik testlar (tashqi tarmoqsiz ishlaydi).
+
+Ishga tushirish:
+    python selftest.py
+"""
+from __future__ import annotations
+
+import asyncio
+import inspect
+import io
+import logging
+import sys
+import tempfile
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+import config
+
+# Testlar paytida tashqi xizmatlar (GitHub zaxira, uyqu rejimi) o'chirilgan
+config.SLEEP_ENABLED = False
+config.SLEEP_START = "19:30"
+config.SLEEP_END = "08:30"
+config.GITHUB_BACKUP_TOKEN = ""
+config.GITHUB_BACKUP_REPO = ""
+config.DATA_DIR = Path(tempfile.mkdtemp(prefix="kontakt_bot_test_"))
+config.DB_PATH = config.DATA_DIR / "contacts.db"
+
+import ai  # noqa: E402
+import db  # noqa: E402
+import names  # noqa: E402
+import reports  # noqa: E402
+import bot  # noqa: E402
+from docx import Document  # noqa: E402
+from openpyxl import load_workbook  # noqa: E402
+from telegram.ext import ApplicationHandlerStop  # noqa: E402
+
+logging.getLogger("kontakt_bot").setLevel(logging.WARNING)
+
+PASSED: list[str] = []
+
+
+# --------------------------------------------------------------------------
+# Yordamchilar
+# --------------------------------------------------------------------------
+
+@contextmanager
+def patch(obj, name, value):
+    old = getattr(obj, name)
+    setattr(obj, name, value)
+    try:
+        yield
+    finally:
+        setattr(obj, name, old)
+
+
+def fresh_db() -> None:
+    db.init_db()
+    with db._connect() as con:
+        con.execute("DELETE FROM contacts")
+        con.execute("DELETE FROM settings")
+
+
+def make_rows(n: int, day: str = "2026-12-25") -> list[dict]:
+    rows = []
+    for i in range(1, n + 1):
+        rows.append({
+            "id": i,
+            "user_id": 42,
+            "phone": f"+9989000{i:05d}",
+            "original_name": f"Asl Ism {i}",
+            "username": f"user_{i}",
+            "funny_name": None,
+            "contact_user_id": 1000 + i,
+            "day": day,
+            "created_at": f"{day} {8 + (i % 10):02d}:{(i * 7) % 60:02d}:00",
+        })
+    return rows
+
+
+class FakeUser:
+    def __init__(self, uid: int = 42, first_name: str = "Test"):
+        self.id = uid
+        self.first_name = first_name
+        self.full_name = first_name
+        self.username = "tester"
+
+
+class FakeMessage:
+    def __init__(self, text: str | None = None, contact=None,
+                 chat_id: int = 500, message_id: int = 1):
+        self.text = text
+        self.contact = contact
+        self.chat_id = chat_id
+        self.message_id = message_id
+        self.replies: list[tuple[str, dict]] = []
+        self.contacts_sent: list[dict] = []
+        self.documents_sent: list[dict] = []
+        self.markup_edits: list = []
+        self.contact_error: Exception | None = None
+
+    async def reply_text(self, text, **kwargs):
+        self.replies.append((text, kwargs))
+        return self
+
+    async def reply_contact(self, **kwargs):
+        if self.contact_error is not None:
+            raise self.contact_error
+        self.contacts_sent.append(kwargs)
+        return self
+
+    async def reply_document(self, document=None, **kwargs):
+        raw = getattr(document, "input_file_content", b"")
+        self.documents_sent.append({
+            "data": raw,
+            "filename": getattr(document, "filename", None),
+            **kwargs,
+        })
+        return self
+
+
+class FakeBot:
+    def __init__(self):
+        self.chats = {111: SimpleNamespace(username="ali_uz")}
+        self.sent_messages: list[dict] = []
+        self.sent_documents: list[dict] = []
+
+    async def get_chat(self, uid):
+        if uid in self.chats:
+            return self.chats[uid]
+        raise RuntimeError("chat not found")
+
+    async def send_chat_action(self, **kwargs):
+        return True
+
+    async def send_message(self, **kwargs):
+        self.sent_messages.append(kwargs)
+        return SimpleNamespace(message_id=900, chat_id=kwargs.get("chat_id"))
+
+    async def send_document(self, **kwargs):
+        doc = kwargs.get("document")
+        self.sent_documents.append({
+            "data": getattr(doc, "input_file_content", b""),
+            "filename": getattr(doc, "filename", None),
+            **{k: v for k, v in kwargs.items() if k != "document"},
+        })
+        return SimpleNamespace(message_id=901)
+
+
+class FakeContext:
+    def __init__(self, bot_obj=None):
+        self.bot = bot_obj or FakeBot()
+
+
+class FakeUpdate:
+    def __init__(self, message=None, user=None, callback_query=None, update_id: int = 1):
+        self.effective_message = message
+        self.message = message
+        self.effective_user = user or FakeUser()
+        self.effective_chat = SimpleNamespace(id=getattr(message, "chat_id", 500))
+        self.callback_query = callback_query
+        self.update_id = update_id
+
+
+class FakeCallbackQuery:
+    def __init__(self, data: str, message: FakeMessage, user=None):
+        self.data = data
+        self.message = message
+        self.from_user = user or FakeUser()
+        self.answers: list[tuple] = []
+        self.markup_edits: list = []
+
+    async def answer(self, text=None, show_alert: bool = False):
+        self.answers.append((text, show_alert))
+
+    async def edit_message_reply_markup(self, reply_markup=None):
+        self.markup_edits.append(reply_markup)
+
+
+# --------------------------------------------------------------------------
+# Testlar
+# --------------------------------------------------------------------------
+
+def test_time_logic():
+    tz = config.TZ
+    f = lambda h, m, d=25: datetime(2026, 12, d, h, m, tzinfo=tz)  # noqa: E731
+    assert bot.is_sleep_time(f(19, 29), "19:30", "08:30") is False
+    assert bot.is_sleep_time(f(19, 30), "19:30", "08:30") is True
+    assert bot.is_sleep_time(f(23, 59), "19:30", "08:30") is True
+    assert bot.is_sleep_time(f(0, 0, 26), "19:30", "08:30") is True
+    assert bot.is_sleep_time(f(8, 29, 26), "19:30", "08:30") is True
+    assert bot.is_sleep_time(f(8, 30, 26), "19:30", "08:30") is False
+    assert bot.is_sleep_time(f(12, 0), "19:30", "08:30") is False
+    # Oddiy (kun ichidagi) oraliq
+    assert bot.is_sleep_time(f(8, 59), "09:00", "17:00") is False
+    assert bot.is_sleep_time(f(9, 0), "09:00", "17:00") is True
+    assert bot.is_sleep_time(f(16, 59), "09:00", "17:00") is True
+    assert bot.is_sleep_time(f(17, 0), "09:00", "17:00") is False
+    assert bot.is_sleep_time(f(12, 0), "10:00", "10:00") is False
+
+
+async def test_sleep_gate():
+    async def gate(dt, enabled=True):
+        with patch(config, "SLEEP_ENABLED", enabled), \
+             patch(config, "now_local", lambda: dt):
+            upd = FakeUpdate(message=FakeMessage(text="salom"))
+            try:
+                await bot.sleep_gate(upd, FakeContext())
+                return False
+            except ApplicationHandlerStop:
+                return True
+
+    tz = config.TZ
+    assert await gate(datetime(2026, 12, 25, 19, 30, tzinfo=tz)) is True
+    assert await gate(datetime(2026, 12, 26, 8, 29, tzinfo=tz)) is True
+    assert await gate(datetime(2026, 12, 26, 8, 30, tzinfo=tz)) is False
+    assert await gate(datetime(2026, 12, 25, 20, 0, tzinfo=tz), enabled=False) is False
+
+
+def test_phone_helpers():
+    assert bot.normalize_phone("+998 90 123 45 67") == "+998901234567"
+    assert bot.normalize_phone("998901234567") == "+998901234567"
+    assert bot.normalize_phone("901234567") == "+998901234567"
+    assert bot.normalize_phone("00 998 90 123 45 67") == "+998901234567"
+    assert bot.normalize_phone("") == ""
+    assert bot.normalize_phone("abc") == ""
+
+    assert bot.is_phone_text("+998 90 123 45 67") is True
+    assert bot.is_phone_text("90-123-45-67") is True
+    assert bot.is_phone_text("(90) 123 45 67") is True
+    assert bot.is_phone_text("Salom 1234567") is False
+    assert bot.is_phone_text("12345") is False
+    assert bot.is_phone_text("call me +998901234567") is False
+    assert bot.is_phone_text("") is False
+
+
+def test_funny_names():
+    used: set[str] = set()
+    for _ in range(150):
+        name = names.generate(used)
+        assert name and name not in used and len(name) <= 40
+        used.add(name)
+    assert names.sanitize_ai_name('"Tarvuzjon"') == "Tarvuzjon"
+    assert names.sanitize_ai_name("Taxallus: Qovunboy") == "Qovunboy"
+    assert names.sanitize_ai_name("  \n  Mushukbek  \n ikkinchi qator") == "Mushukbek"
+    assert names.sanitize_ai_name("") is None
+    assert names.sanitize_ai_name("😀😀") is None
+    assert names.sanitize_ai_name("a" * 100) is None
+    assert names.sanitize_ai_name("a" * 40) == "a" * 32
+    assert names.emoji_for("Tarvuzquloq") == "🍉"
+    assert names.emoji_for("Noma'lum") == "😄"
+
+
+def test_detect_export_request():
+    assert bot.detect_export_request("Excel") == "xlsx"
+    assert bot.detect_export_request("excel qilib ber!") == "xlsx"
+    assert bot.detect_export_request("Word") == "docx"
+    assert bot.detect_export_request("vord fayl") == "docx"
+    assert bot.detect_export_request("PDF") == "pdf"
+    assert bot.detect_export_request("pdf qilib tashlab ber") == "pdf"
+    assert bot.detect_export_request("hujjat") == "pick"
+    assert bot.detect_export_request("menga hujjat kerak") == "pick"
+    assert bot.detect_export_request("fayl qilib ber") == "pick"
+    assert bot.detect_export_request("Excel nima?") is None
+    assert bot.detect_export_request("salom") is None
+    assert bot.detect_export_request("") is None
+
+
+def test_split_text():
+    text = "\n".join(f"{i}-qator: " + "x" * 80 for i in range(200))
+    parts = bot.split_text(text, 1000)
+    assert len(parts) >= 10
+    assert all(len(p) <= 1000 for p in parts)
+    joined = "".join(parts).replace(" ", "").replace("\n", "")
+    assert joined == text.replace(" ", "").replace("\n", "")
+    assert bot.split_text("qisqa") == ["qisqa"]
+    assert bot.split_text("   ") == []
+
+
+async def test_contact_with_username():
+    fresh_db()
+    contact = SimpleNamespace(
+        phone_number="+998 90 111 22 33", first_name="Ali", last_name="Valiyev",
+        user_id=111, vcard=None,
+    )
+    msg = FakeMessage(contact=contact)
+    ctx = FakeContext()
+    await bot.on_contact(FakeUpdate(message=msg), ctx)
+
+    assert len(msg.replies) == 1
+    text, kwargs = msg.replies[0]
+    assert "@ali_uz" in text and "+998901112233" in text and "saqlandi" in text
+    assert "Lichkasi" in text
+    buttons = kwargs["reply_markup"].inline_keyboard
+    assert buttons[0][0].url == "https://t.me/ali_uz"
+    assert msg.contacts_sent == []
+
+    day = config.now_local().strftime("%Y-%m-%d")
+    rows = db.get_contacts_for_day(42, day)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["username"] == "ali_uz"
+    assert row["funny_name"] is None
+    assert row["phone"] == "+998901112233"
+    assert row["original_name"] == "Ali Valiyev"
+
+
+async def test_contact_without_username():
+    fresh_db()
+    contact = SimpleNamespace(
+        phone_number="+998 90 222 33 44", first_name="Vali", last_name="Karimov",
+        user_id=222, vcard=None,
+    )
+    msg = FakeMessage(contact=contact)
+    ctx = FakeContext()
+    await bot.on_contact(FakeUpdate(message=msg, user=FakeUser(uid=43)), ctx)
+
+    assert len(msg.replies) == 1
+    text, _ = msg.replies[0]
+    assert "kulgili nom" in text and "username topilmadi" in text
+    assert len(msg.contacts_sent) == 1
+    card = msg.contacts_sent[0]
+    assert card["phone_number"] == "+998902223344"
+
+    day = config.now_local().strftime("%Y-%m-%d")
+    rows = db.get_contacts_for_day(43, day)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["username"] is None
+    assert row["funny_name"] and row["funny_name"] == card["first_name"]
+    assert row["original_name"] == "Vali Karimov"
+    assert row["funny_name"] in text
+
+    # Xuddi shu kontaktni qayta yuborish - nom o'zgarmaydi, dublikat yaratilmaydi
+    msg2 = FakeMessage(contact=contact)
+    await bot.on_contact(FakeUpdate(message=msg2, user=FakeUser(uid=43)), FakeContext())
+    rows2 = db.get_contacts_for_day(43, day)
+    assert len(rows2) == 1
+    assert rows2[0]["funny_name"] == row["funny_name"]
+    assert msg2.contacts_sent[0]["first_name"] == row["funny_name"]
+
+
+async def test_phone_text_contact():
+    fresh_db()
+    msg = FakeMessage(text="+998 90 555 44 33")
+    await bot.on_phone_text(FakeUpdate(message=msg, user=FakeUser(uid=45)), FakeContext())
+    day = config.now_local().strftime("%Y-%m-%d")
+    rows = db.get_contacts_for_day(45, day)
+    assert len(rows) == 1
+    assert rows[0]["phone"] == "+998905554433"
+    assert rows[0]["original_name"] == "Noma'lum"
+    assert rows[0]["funny_name"]
+    assert len(msg.contacts_sent) == 1
+    assert msg.contacts_sent[0]["first_name"] == rows[0]["funny_name"]
+
+
+async def test_resolve_username_vcard():
+    bot_obj = FakeBot()
+
+    class Contact:
+        user_id = 333
+        vcard = "BEGIN:VCARD\nVERSION:3.0\nFN:Test\nX-TELEGRAM-USERNAME:@vcard_user\nEND:VCARD"
+
+    assert await bot.resolve_username(bot_obj, Contact()) == "vcard_user"
+
+    class Contact2:
+        user_id = 999
+        vcard = "BEGIN:VCARD\nFN:Test\nURL:https://t.me/link_user\nEND:VCARD"
+
+    assert await bot.resolve_username(bot_obj, Contact2()) == "link_user"
+
+    class Contact3:
+        user_id = 999
+        vcard = "BEGIN:VCARD\nFN:Test\nEND:VCARD"
+
+    assert await bot.resolve_username(bot_obj, Contact3()) == ""
+
+
+async def test_report_and_callbacks():
+    fresh_db()
+    # Bir xil kunda ikki kontakt: biri kulgili nomli, biri username'li
+    db.save_contact(
+        42, "+998901234567", 'Ali <Valiyev> & "Co"', None, "Tarvuzquloq",
+        None, "2026-12-25", "2026-12-25 09:05:00",
+    )
+    db.save_contact(
+        42, "+998907654321", "Oqila Karimova", "ali_uz", None,
+        111, "2026-12-25", "2026-12-25 14:25:00",
+    )
+    fixed = datetime(2026, 12, 25, 15, 0, 0, tzinfo=config.TZ)
+    ctx = FakeContext()
+
+    with patch(config, "now_local", lambda: fixed):
+        # 1) Hisobot tugmasi
+        msg = FakeMessage(text="📊 Hisobot")
+        upd = FakeUpdate(message=msg, user=FakeUser(uid=42))
+        await bot.on_text(upd, ctx)
+        assert len(msg.replies) == 1
+        text, kwargs = msg.replies[0]
+        assert kwargs.get("parse_mode") == "HTML"
+        assert "BUGUNGI KONTAKTLAR HISOBOTI" in text
+        assert "25-dekabr 2026, Juma" in text
+        assert "Jami: <b>2 ta kontakt</b>" in text
+        assert "Tarvuzquloq" in text and "09:05" in text
+        assert "Oqila Karimova" in text and "14:25" in text and "@ali_uz" in text
+        assert "&lt;Valiyev&gt; &amp;" in text and "<Valiyev>" not in text
+        assert "Fayl ko'rinishida" in text
+        kb = kwargs["reply_markup"].inline_keyboard
+        assert kb[0][0].callback_data == "exp:xlsx:2026-12-25"
+        assert kb[0][1].callback_data == "exp:docx:2026-12-25"
+        assert kb[0][2].callback_data == "exp:pdf:2026-12-25"
+        assert kb[1][0].callback_data == "help"
+
+        # 2) Fayl eksport tugmalari
+        for fmt in ("xlsx", "docx", "pdf"):
+            cb_msg = FakeMessage(chat_id=500, message_id=77)
+            q = FakeCallbackQuery(f"exp:{fmt}:2026-12-25", cb_msg, FakeUser(uid=42))
+            cb_upd = FakeUpdate(message=cb_msg, user=FakeUser(uid=42), callback_query=q)
+            await bot.on_export_callback(cb_upd, ctx)
+            assert q.answers[0][0] == "⏳ Fayl tayyorlanmoqda...", q.answers
+            assert len(cb_msg.documents_sent) == 1
+            doc = cb_msg.documents_sent[0]
+            assert doc["filename"] == f"kontaktlar_2026-12-25.{fmt}"
+            assert "Jami: <b>2 ta</b>" in doc["caption"]
+            data = doc["data"]
+            if fmt == "xlsx":
+                wb = load_workbook(io.BytesIO(data))
+                ws = wb.active
+                flat = " | ".join(
+                    str(c.value) for row in ws.iter_rows() for c in row if c.value is not None
+                )
+                assert "Tarvuzquloq" in flat and "Oqila Karimova" in flat
+                assert "@ali_uz" in flat and "09:05" in flat
+                assert ws.max_row == 6  # 4 sarlavha qatori + 2 kontakt
+            elif fmt == "docx":
+                d = Document(io.BytesIO(data))
+                table = d.tables[0]
+                assert len(table.rows) == 3
+                cells = " | ".join(c.text for row in table.rows for c in row.cells)
+                assert "Tarvuzquloq" in cells and "Oqila Karimova" in cells
+                assert "@ali_uz" in cells and "09:05" in cells
+            else:
+                assert data.startswith(b"%PDF")
+                assert data.rstrip().endswith(b"%%EOF")
+                assert len(data) > 3000
+
+        # 3) Kontakt yo'q kunda eksport
+        cb_msg = FakeMessage(chat_id=500, message_id=78)
+        q = FakeCallbackQuery("exp:xlsx:2026-12-24", cb_msg, FakeUser(uid=42))
+        await bot.on_export_callback(
+            FakeUpdate(message=cb_msg, user=FakeUser(uid=42), callback_query=q), ctx
+        )
+        assert q.answers == [("📭 Bu kunda kontakt topilmadi.", True)]
+        assert cb_msg.documents_sent == []
+
+        # 4) Hisobot xabaridagi «Yordam» tugmasi
+        cb_msg = FakeMessage(chat_id=500, message_id=79)
+        q = FakeCallbackQuery("help", cb_msg, FakeUser(uid=42))
+        with patch(config, "SLEEP_ENABLED", True), \
+             patch(ai, "enabled", lambda: False):
+            await bot.on_help_callback(
+                FakeUpdate(message=cb_msg, user=FakeUser(uid=42), callback_query=q), ctx
+            )
+        assert q.answers == [(None, False)]
+        help_text, help_kw = cb_msg.replies[0]
+        assert "YORDAM" in help_text and "19:30 – 08:30" in help_text
+        assert "sozlanmagan" in help_text
+        assert help_kw.get("parse_mode") == "HTML"
+
+        # 5) Matn orqali fayl so'rash
+        msg_x = FakeMessage(text="excel")
+        await bot.on_text(FakeUpdate(message=msg_x, user=FakeUser(uid=42)), ctx)
+        assert len(msg_x.documents_sent) == 1
+        assert msg_x.documents_sent[0]["filename"] == "kontaktlar_2026-12-25.xlsx"
+
+        msg_p = FakeMessage(text="pdf qilib ber")
+        await bot.on_text(FakeUpdate(message=msg_p, user=FakeUser(uid=42)), ctx)
+        assert len(msg_p.documents_sent) == 1
+        assert msg_p.documents_sent[0]["filename"] == "kontaktlar_2026-12-25.pdf"
+
+        msg_h = FakeMessage(text="menga hujjat kerak")
+        await bot.on_text(FakeUpdate(message=msg_h, user=FakeUser(uid=42)), ctx)
+        assert msg_h.documents_sent == []
+        picker_text, picker_kw = msg_h.replies[0]
+        assert "Qaysi formatda" in picker_text
+        picker_kb = picker_kw["reply_markup"].inline_keyboard
+        assert [b.callback_data for b in picker_kb[0]] == [
+            "exp:xlsx:2026-12-25", "exp:docx:2026-12-25", "exp:pdf:2026-12-25",
+        ]
+
+        # 6) Kontakt yo'q paytda hisobot va eksport so'rovi
+        msg_empty = FakeMessage(text="📊 Hisobot")
+        await bot.on_text(FakeUpdate(message=msg_empty, user=FakeUser(uid=99)), ctx)
+        assert "Bugun hali kontakt saqlanmagan" in msg_empty.replies[0][0]
+
+        msg_empty2 = FakeMessage(text="pdf")
+        await bot.on_text(FakeUpdate(message=msg_empty2, user=FakeUser(uid=99)), ctx)
+        assert msg_empty2.documents_sent == []
+        assert "fayl yaratib bo'lmaydi" in msg_empty2.replies[0][0]
+
+
+def test_report_chunking_and_exports():
+    rows = make_rows(130)
+    chunks = reports.build_report(rows, "2026-12-25")
+    assert len(chunks) >= 2
+    assert all(len(c) <= 4096 for c in chunks)
+    assert all(c.startswith("📊") for c in chunks)
+    joined = "\n".join(chunks)
+    for i in range(1, 131):
+        assert f"@{'user_' + str(i)}" in joined
+        assert f"+9989000{i:05d}" in joined
+    assert "Fayl ko'rinishida" in chunks[-1]
+    assert "(davomi)" in chunks[1]
+
+    # Har bir formatda 60 qatorli fayl (PDF ko'p sahifali bo'ladi)
+    big = make_rows(60)
+    for fmt in ("xlsx", "docx", "pdf"):
+        data, filename, mime, label = reports.build_export(big, "2026-12-25", fmt)
+        assert filename == f"kontaktlar_2026-12-25.{fmt}"
+        assert len(data) > 2000 and mime
+        if fmt == "xlsx":
+            ws = load_workbook(io.BytesIO(data)).active
+            assert ws.max_row == 4 + 60
+            assert ws.cell(row=5, column=2).value == "Asl Ism 1"
+            assert ws.cell(row=5, column=5).value == "@user_1"
+        elif fmt == "docx":
+            d = Document(io.BytesIO(data))
+            assert len(d.tables[0].rows) == 61
+        else:
+            assert data.startswith(b"%PDF") and data.rstrip().endswith(b"%%EOF")
+
+    # Bo'sh ro'yxat ham xato bermasligi kerak
+    for fmt in ("xlsx", "docx", "pdf"):
+        data, _, _, _ = reports.build_export([], "2026-12-25", fmt)
+        assert len(data) > 500
+    try:
+        reports.build_export([], "2026-12-25", "exe")
+        raise AssertionError("Noto'g'ri format ValueError bermadi")
+    except ValueError:
+        pass
+
+
+async def test_ai_mode():
+    fresh_db()
+    ctx = FakeContext()
+    uid = 44
+    calls: list[dict] = []
+
+    async def fake_ask(question, system=None, history=None, max_tokens=None,
+                       temperature=None, timeout=None):
+        calls.append({
+            "question": question, "system": system,
+            "history": list(history or []), "max_tokens": max_tokens,
+        })
+        return f"Javob: {question}"
+
+    # 1) AI o'chirilgan bo'lsa
+    with patch(ai, "enabled", lambda: False):
+        msg = FakeMessage(text="🧠 Intellekt")
+        await bot.on_text(FakeUpdate(message=msg, user=FakeUser(uid=uid)), ctx)
+        assert "sozlanmagan" in msg.replies[-1][0]
+        assert db.get_ai_mode(uid) is False
+
+    # 2) Yoqish
+    with patch(ai, "enabled", lambda: True), patch(ai, "ask", fake_ask):
+        msg = FakeMessage(text="🧠 Intellekt")
+        await bot.on_text(FakeUpdate(message=msg, user=FakeUser(uid=uid)), ctx)
+        text, kwargs = msg.replies[-1]
+        assert "Intellekt rejimi yoqildi" in text
+        assert kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "ai:off"
+        assert db.get_ai_mode(uid) is True
+
+        # 3) Savol-javob
+        q1 = FakeMessage(text="Salom, sen kimsan?")
+        await bot.on_text(FakeUpdate(message=q1, user=FakeUser(uid=uid)), ctx)
+        assert len(calls) == 1
+        assert calls[0]["question"] == "Salom, sen kimsan?"
+        assert "Kontakt Bot" in calls[0]["system"]
+        assert q1.replies[-1][0] == "Javob: Salom, sen kimsan?"
+        assert q1.replies[-1][1]["reply_markup"].inline_keyboard[0][0].callback_data == "ai:off"
+
+        # 4) Tarix uzatilishi
+        q2 = FakeMessage(text="Yana bir savol")
+        await bot.on_text(FakeUpdate(message=q2, user=FakeUser(uid=uid)), ctx)
+        assert len(calls) == 2
+        hist = calls[1]["history"]
+        assert [m["role"] for m in hist] == ["user", "assistant"]
+        assert hist[0]["content"] == "Salom, sen kimsan?"
+
+    # 5) AI xatosi
+    async def failing_ask(*args, **kwargs):
+        raise RuntimeError("HTTP 503")
+
+    with patch(ai, "enabled", lambda: True), patch(ai, "ask", failing_ask):
+        q3 = FakeMessage(text="Xato bo'ladimi?")
+        await bot.on_text(FakeUpdate(message=q3, user=FakeUser(uid=uid)), ctx)
+        assert "bog'lanib bo'lmadi" in q3.replies[-1][0]
+
+    # 6) Tugma bilan o'chirish
+    with patch(ai, "enabled", lambda: True):
+        msg = FakeMessage(text="🧠 Intellekt")
+        await bot.on_text(FakeUpdate(message=msg, user=FakeUser(uid=uid)), ctx)
+        assert "Intellekt rejimi o'chirildi" in msg.replies[-1][0]
+        assert db.get_ai_mode(uid) is False
+
+    # 7) Inline «chiqish» tugmasi
+    db.set_ai_mode(uid, True)
+    bot.AI_HISTORY[uid] = [{"role": "user", "content": "x"}]
+    cb_msg = FakeMessage()
+    q = FakeCallbackQuery("ai:off", cb_msg, FakeUser(uid=uid))
+    await bot.on_ai_off_callback(
+        FakeUpdate(message=cb_msg, user=FakeUser(uid=uid), callback_query=q), ctx
+    )
+    assert db.get_ai_mode(uid) is False
+    assert uid not in bot.AI_HISTORY
+    assert q.answers[-1][0] == "Intellekt rejimi o'chirildi"
+    assert q.markup_edits == [None]
+    assert "o'chirildi" in cb_msg.replies[-1][0]
+
+    # 8) AI taxallus o'ylab topishi va AI xatosida mahalliy generator
+    fresh_db()
+    async def funny_ask(question, system=None, **kwargs):
+        if system and "taxallus" in system:
+            return '"Tarvuzjon"'
+        return "ok"
+
+    contact = SimpleNamespace(
+        phone_number="+998901112233", first_name="Ali", last_name="Valiyev",
+        user_id=222, vcard=None,
+    )
+    with patch(ai, "enabled", lambda: True), patch(ai, "ask", funny_ask):
+        msg = FakeMessage(contact=contact)
+        await bot.on_contact(FakeUpdate(message=msg, user=FakeUser(uid=46)), ctx)
+        day = config.now_local().strftime("%Y-%m-%d")
+        row = db.get_contacts_for_day(46, day)[0]
+        assert row["funny_name"] == "Tarvuzjon"
+        assert msg.contacts_sent[0]["first_name"] == "Tarvuzjon"
+
+    contact2 = SimpleNamespace(
+        phone_number="+998905556677", first_name="Vali", last_name="Karimov",
+        user_id=222, vcard=None,
+    )
+    with patch(ai, "enabled", lambda: False):
+        msg = FakeMessage(contact=contact2)
+        await bot.on_contact(FakeUpdate(message=msg, user=FakeUser(uid=46)), ctx)
+        rows = db.get_contacts_for_day(46, day)
+        assert len(rows) == 2
+        assert rows[1]["funny_name"] and rows[1]["funny_name"] != "Tarvuzjon"
+
+
+def test_cloud_helpers_disabled():
+    assert config.backup_enabled() is False
+    assert ai.enabled() in (True, False)  # .env bo'lsa ham xato bermaydi
+
+
+TESTS = [
+    test_time_logic,
+    test_sleep_gate,
+    test_phone_helpers,
+    test_funny_names,
+    test_detect_export_request,
+    test_split_text,
+    test_contact_with_username,
+    test_contact_without_username,
+    test_phone_text_contact,
+    test_resolve_username_vcard,
+    test_report_and_callbacks,
+    test_report_chunking_and_exports,
+    test_ai_mode,
+    test_cloud_helpers_disabled,
+]
+
+
+def main() -> int:
+    failed = 0
+    for fn in TESTS:
+        try:
+            if inspect.iscoroutinefunction(fn):
+                asyncio.run(fn())
+            else:
+                fn()
+            PASSED.append(fn.__name__)
+            print(f"  OK   {fn.__name__}")
+        except Exception:  # noqa: BLE001
+            failed += 1
+            print(f"  FAIL {fn.__name__}")
+            import traceback
+            traceback.print_exc()
+    print(f"\nNatija: {len(PASSED)} / {len(TESTS)} test o'tdi")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
