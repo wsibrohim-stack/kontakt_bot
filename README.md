@@ -33,6 +33,14 @@ parol himoyasi hamda uyqu rejimi mavjud.
     xabar beradi (bot buni oldindan bila olmaydi).
   - Telegram Bot API telefon raqamidan username'ni to'g'ridan-to'g'ri aniqlay olmaydi; telefon
     havolasi raqam egasining maxfiylik sozlamalariga bog'liq.
+  - **Bir xil raqam 2-marta yuborilsa** (o'sha kuni) bot matn ko'rinishida ogohlantiradi:
+    raqam, avval yuborilgan vaqt, ma'lum bo'lsa ism/username ko'rsatiladi va raqam hisobotga
+    qayta qo'shilmaydi (avvalgi vaqt saqlanadi). Avvalgi kunlarda yuborilgan bo'lsa — eslatma
+    beriladi va bugungi hisobotga qo'shiladi.
+  - **`📂 Lichkani avtomatik ochish`** tugmasi bilan yoqish/o'chirish mumkin (standart — yoqilgan).
+    O'chirilganda bot raqam kelganda lichkani tekshirmaydi va «👤 Lichkasini ochish» tugmasini
+    bermaydi — faqat raqamni vaqti bilan hisobotga qo'shadi. Holat foydalanuvchi bo'yicha
+    saqlanadi va bulutli zaxiraga ham kiradi.
 - **Parol himoyasi** — botdan foydalanish uchun parol so'raladi (`BOT_PASSWORD`). Noto'g'ri
   parol kiritilganda urinishlar soni sanaladi: `BOT_SUPPORT_AFTER` (standart 3) marta xatodan
   boshlab murojaat uchun `BOT_SUPPORT_USERNAME` (standart `@cs_legenda`) ko'rsatiladi,
@@ -40,6 +48,7 @@ parol himoyasi hamda uyqu rejimi mavjud.
   bulutli zaxira orqali saqlanadi.
 - **Asosiy menyu**
   - `🧠 Intellekt` | `📊 Hisobot`
+  - `📂 Lichkani avtomatik ochish` — yoqish/o'chirish tugmalari bilan menyu
   - `❓ Yordam` — to'liq kenglikdagi katta tugma
 - **📊 Hisobot** — bugungi kontaktlar ro'yxati: kulgili nomli kontaktlar chatda **faqat kulgili
   nomi** bilan ko'rinadi; matn orqali yuborilgan raqamlar vaqti bilan, ism/username bo'lsa ular
@@ -90,23 +99,55 @@ parol himoyasi hamda uyqu rejimi mavjud.
 | `AI_MAX_TOKENS` | Javob token chegarasi (standart 900) |
 | `GITHUB_BACKUP_TOKEN`, `GITHUB_BACKUP_REPO` | Bulutli zaxira uchun GitHub PAT va `USER/REPO` |
 | `GITHUB_BACKUP_PATH`, `GITHUB_BACKUP_BRANCH` | Zaxira fayli yo'li va tarmog'i (`data/contacts.json`, `main`) |
+| `RENDER_API_KEY` | Kompyuterda ishlatish oynasi uchun Render API kaliti (ixtiyoriy) |
+| `RENDER_SERVICE_ID` | Render xizmat ID si, masalan `srv-...` (ixtiyoriy) |
+| `RENDER_HEALTH_URL` | Render health-check manzili; qayta yoqilganini tekshirish uchun (ixtiyoriy) |
 
 AI kaliti bo'lmasa ham bot ishlaydi: Intellekt tugmasi «sozlanmagan» deb javob beradi, kulgili
 nomlar esa mahalliy generator orqali yaratiladi.
 
 ## Ishga tushirish
 
+### Kompyuterda ishlatish (desktop oyna)
+
+Render'dagi bot bilan bir xil token ishlatilgani uchun ikkala nusxa bir vaqtda Telegram'dan
+xabar olib turishi mumkin emas (409 Conflict). Shuning uchun kompyuterda ishga tushirish
+maxsus oyna orqali amalga oshiriladi:
+
+1. Ish stolidagi **«Kontakt bot (kompyuterda)»** yorlig'ini ikki marta bosing (yoki loyiha
+   papkasidagi `kompyuterda_ishga_tushirish.bat` ni).
+2. Oyna avtomatik ravishda Render'dagi botni **to'xtatadi (suspend)**, so'ng botni shu
+   kompyuterda ishga tushiradi va jurnalni ko'rsatadi.
+3. Oyna ochiq turganda bot faqat kompyuterda ishlaydi. Ishga tushganda kontaktlarni GitHub
+   zaxirasidan yuklaydi, ishlash davomida o'zgarishlarni o'sha yerga saqlaydi.
+4. Oynani yopsangiz yoki **«⏹ To'xtatish (Render'ni qaytarish)»** tugmasini bossangiz, bot
+   to'xtatiladi, oxirgi ma'lumotlar GitHub zaxirasiga yoziladi va Render'dagi bot
+   **avtomatik qayta yoqiladi**. Render'dagi bot qayta ishga tushganda zaxirani o'qiydi.
+
+Muhim:
+
+- Bot kompyuterda ishlayotganda oynani yopmang va kompyuterni o'chirmang — aks holda bot
+  ishlamay qoladi (Render'dagi nusxa to'xtatilgan bo'lib qoladi).
+- Agar oyna kutilmaganda yopilsa yoki kompyuter o'chib ketsa, Render'dagi botni qayta yoqish
+  uchun ish stolidagi **«Render botni qaytarish»** yorlig'ini (yoki `render_qaytarish.bat` ni)
+  ikki marta bosing.
+- `start_bot.bat` ham xuddi shu xavfsiz oynani ochadi; bitta vaqtda faqat bitta oyna ochiladi.
+- Render'dagi uyqu rejimi `.env` dagi `SLEEP_*` sozlamalari bo'yicha kompyuterdagi botga ham
+  amal qiladi.
+- Render boshqaruvi uchun `.env` faylida `RENDER_API_KEY`, `RENDER_SERVICE_ID` va (ixtiyoriy)
+  `RENDER_HEALTH_URL` bo'lishi kerak. Ular bo'lmasa oyna Render'ni to'xtatmasdan ishga tushadi
+  (avval Render'dagi botni qo'lda to'xtatish kerak bo'ladi).
+
+### Qo'lda ishga tushirish va testlar
+
 ```powershell
 cd C:\Users\aibro\kontakt_bot
 pip install -r requirements.txt
-python bot.py
+python desktop.py        # xavfsiz oyna (Render'ni avtomatik to'xtatadi/qaytaradi)
+python selftest.py       # 17 ta test (tarmoqsiz)
 ```
 
-yoki `start_bot.bat` ni ikki marta bosing. Testlar:
-
-```powershell
-python selftest.py
-```
+`python bot.py` ni faqat Render'dagi bot to'xtatilgan bo'lsa ishga tushiring.
 
 ## Render'da joylashtirish
 
@@ -129,7 +170,10 @@ Bot Render'da `kontakt-bot` nomli **Web Service** sifatida ishlaydi:
 | `ai.py` | OpenAI-mos provayderlar zanjiri |
 | `names.py` | Kulgili taxalluslar generatori |
 | `cloud.py` | GitHub orqali bulutli zaxira |
-| `selftest.py` | 15 ta avtomatik test (tarmoqsiz) |
+| `desktop.py` | Kompyuterda ishlatish oynasi: Render'ni to'xtatish/qaytarish, botni boshqarish, `--resume` |
+| `renderctl.py` | Render API orqali xizmatni suspend/resume qilish va health-check |
+| `selftest.py` | 17 ta avtomatik test (tarmoqsiz) |
+| `kompyuterda_ishga_tushirish.bat`, `render_qaytarish.bat`, `start_bot.bat` | Ish stolidagi yorliqlar uchun ishga tushiruvchi fayllar |
 | `assets/fonts/` | PDF uchun DejaVu shriftlari (litsenziya bilan) |
 
 ## Xavfsizlik

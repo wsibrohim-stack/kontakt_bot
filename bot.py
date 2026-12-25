@@ -128,15 +128,50 @@ def _short(exc: BaseException | str) -> str:
 
 
 def main_keyboard() -> ReplyKeyboardMarkup:
-    """Asosiy menyu: Intellekt | Hisobot, pastda katta (to'liq kenglikdagi) Yordam."""
+    """Asosiy menyu: Intellekt | Hisobot, Lichkani avtomatik ochish, pastda Yordam."""
     return ReplyKeyboardMarkup(
         [
             [KeyboardButton("🧠 Intellekt"), KeyboardButton("📊 Hisobot")],
+            [KeyboardButton("📂 Lichkani avtomatik ochish")],
             [KeyboardButton("❓ Yordam")],
         ],
         resize_keyboard=True,
         is_persistent=True,
         input_field_placeholder="Kontakt yuboring yoki tugmani tanlang",
+    )
+
+
+def auto_keyboard(enabled: bool) -> InlineKeyboardMarkup:
+    """«Lichkani avtomatik ochish» uchun Yoqish / O'chirish tugmalari."""
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("✅ Yoqilgan" if enabled else "Yoqish", callback_data="auto:on"),
+        InlineKeyboardButton("🚫 O'chirilgan" if not enabled else "O'chirish", callback_data="auto:off"),
+    ]])
+
+
+def auto_menu_text(enabled: bool) -> str:
+    status = "✅ <b>Yoqilgan</b>" if enabled else "🚫 <b>O'chirilgan</b>"
+    if enabled:
+        desc = (
+            "Telefon raqami yuborilishi bilan bot avtomatik ravishda:\n"
+            "• 🔎 lichkani tekshiradi (ilgari saqlangan kontaktlar va ochiq Telegram "
+            "sahifasidan ism/username qidiradi);\n"
+            "• 📞 raqamni vaqti bilan hisobotga qo'shadi;\n"
+            "• 👤 «Lichkasini ochish» tugmasini beradi."
+        )
+    else:
+        desc = (
+            "Telefon raqami yuborilganda bot lichkani tekshirmaydi va ochish tugmasini "
+            "bermaydi — faqat raqamni vaqti bilan hisobotga qo'shadi.\n"
+            "Yoqish uchun «Yoqish» tugmasini bosing."
+        )
+    return (
+        "📂 <b>LICHKANI AVTOMATIK OCHISH</b>\n\n"
+        f"Hozirgi holat: {status}\n\n"
+        f"{desc}\n\n"
+        "ℹ️ <i>Eslatma: bot qurilmangizda lichkani o'zi majburan ochib bera olmaydi "
+        "(Telegram ruxsat bermaydi) — u lichkani avtomatik tekshiradi va ochish uchun "
+        "tugma beradi.</i>"
     )
 
 
@@ -411,8 +446,9 @@ def welcome_text(user) -> str:
         "• 📇 <b>Kontakt kartasi</b> (skrepka → Kontakt): lichkasi (username) bo'lsa — "
         "topib, ko'rsatib beraman; bo'lmasa — saqlab, <b>kulgili nom</b> bilan qaytaraman.\n"
         "• 📞 <b>Telefon raqami</b> (matn): raqamni vaqti bilan hisobotga qo'shaman; "
-        "Telegram ismi yoki username'i ma'lum bo'lsa yozib qo'yaman, "
-        "lichkasini ochish havolasini beraman.\n\n"
+        "ism yoki username ma'lum bo'lsa yozib qo'yaman, lichkasini ochish tugmasini beraman. "
+        "Bir raqam takror yuborilsa — ogohlantiraman.\n\n"
+        "📂 <b>Lichkani avtomatik ochish</b> — yoqish/o'chirish tugmalari\n"
         "📊 <b>Hisobot</b> — bugungi saqlangan kontaktlar ro'yxati (nomi va vaqti bilan)\n"
         "🧠 <b>Intellekt</b> — sun'iy intellekt bilan suhbat\n"
         "❓ <b>Yordam</b> — batafsil qo'llanma"
@@ -510,7 +546,7 @@ async def auth_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = (message.text or "").strip()
 
     # Buyruqlar, eski menyu tugmalari va boshqa turdagi xabarlar urinish hisoblanmaydi
-    is_menu_text = text.startswith(("📊", "🧠", "❓", "⏹"))
+    is_menu_text = text.startswith(("📊", "🧠", "❓", "⏹", "📂"))
     if not text or text.startswith("/") or is_menu_text:
         await message.reply_text(
             password_prompt_text(access), parse_mode=ParseMode.HTML,
@@ -683,12 +719,13 @@ async def on_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Matn ko'rinishidagi telefon raqami.
 
-    Raqam vaqti bilan bugungi hisobotga qo'shiladi (kontakt kartasi yuborilmaydi).
-    Ma'lumotlar shu foydalanuvchi ilgari kontakt kartasi orqali yuborgan
-    raqamlardan olinadi; bo'lmasa t.me/+raqam sahifasidan ochiq Telegram ismi
-    yoki username'i aniqlanishga uriniladi. Username topilsa — qo'shimcha sifatida
-    yoziladi; Ism/username raqamdan oldin ko'rsatiladi. Topilmasa — bitta
-    «👤 Lichkasini ochish» tugmasi (t.me/+raqam?profile) beriladi.
+    - Raqam vaqti bilan bugungi hisobotga qo'shiladi (kontakt kartasi yuborilmaydi).
+    - Shu raqam bugun allaqachon yuborilgan bo'lsa — matn ko'rinishida ogohlantirish
+      beriladi va u hisobotga qayta qo'shilmaydi.
+    - «📂 Lichkani avtomatik ochish» yoqilgan bo'lsa: saqlangan kontaktlar va ochiq
+      t.me sahifasidan ism/username aniqlanadi, «👤 Lichkasini ochish» tugmasi beriladi.
+      O'chirilgan bo'lsa: t.me tekshiruvi va tugma bo'lmaydi, raqam baribir hisobotga
+      qo'shiladi.
     """
     user = update.effective_user
     message = update.effective_message
@@ -704,7 +741,53 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
         return
 
-    # 1) Ilgari saqlangan kontaktlardan ma'lumot (ism, username, kulgili nom)
+    now = config.now_local()
+    day = now.strftime("%Y-%m-%d")
+    now_hm = now.strftime("%H:%M")
+    auto_open = db.get_auto_open(user.id)
+
+    # 1) Bugun shu raqam allaqachon yuborilganmi? -> matn ko'rinishida ogohlantirish
+    existing_today = db.get_contact_for_day(user.id, phone, day)
+    if existing_today:
+        prev_time = (existing_today.get("created_at") or "")[11:16] or now_hm
+        ex_uname = (existing_today.get("username") or "").strip().lstrip("@")
+        ex_orig = (existing_today.get("original_name") or "").strip()
+        if ex_orig == "Noma'lum":
+            ex_orig = ""
+        ex_funny = (existing_today.get("funny_name") or "").strip()
+        lines = [
+            "⚠️ <b>OGOHLANTIRISH!</b>",
+            "Bu raqam bugun allaqachon yuborilgan:",
+            "",
+            f"📞 Raqam: <code>{e(phone)}</code>",
+            f"🕒 Avval yuborilgan vaqt: <b>{e(prev_time)}</b>",
+        ]
+        if ex_funny:
+            lines.append(f"😄 Kulgili nomi: <b>{e(ex_funny)}</b>")
+        elif ex_orig:
+            lines.append(f"👤 Ism: <b>{e(ex_orig)}</b>")
+        if ex_uname:
+            lines.append(f"🔗 Lichkasi: <b>@{e(ex_uname)}</b>")
+        lines += ["", "💾 U hisobotda allaqachon mavjud — <b>qayta qo'shilmadi</b>."]
+        kb = phone_buttons(phone, ex_uname or None) if auto_open else None
+        await message.reply_text(
+            "\n".join(lines), parse_mode=ParseMode.HTML, reply_markup=kb,
+            link_preview_options=NO_PREVIEW,
+        )
+        return
+
+    # 2) Oldingi kunlarda yuborilgan bo'lsa — eslatma
+    repeat_note = ""
+    prev_days = db.get_previous_contact(user.id, phone, day)
+    if prev_days:
+        p_day = prev_days.get("day") or ""
+        p_hm = (prev_days.get("created_at") or "")[11:16]
+        repeat_note = (
+            f"\n⚠️ <i>Diqqat: bu raqam avval ham yuborilgan edi ({e(p_day)} {e(p_hm)}). "
+            "Bugungi hisobotga qo'shildi.</i>"
+        )
+
+    # 3) Ilgari saqlangan kontaktlardan ma'lumot (ism, username, kulgili nom)
     prev = db.get_known_contact_for_phone(user.id, phone) or {}
     prev_username = (prev.get("username") or "").strip().lstrip("@")
     prev_original = (prev.get("original_name") or "").strip()
@@ -712,17 +795,16 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         prev_original = ""
     prev_funny = (prev.get("funny_name") or "").strip()
 
-    # 2) t.me/+raqam orqali ochiq Telegram ismi/username'ini aniqlashga urinish
-    tg_name, tg_username = await lookup_telegram_by_phone(phone)
+    # 4) t.me/+raqam orqali ochiq ism/username — faqat avtomatik ochish yoqilgan bo'lsa
+    tg_name, tg_username = ("", "")
+    if auto_open:
+        tg_name, tg_username = await lookup_telegram_by_phone(phone)
 
     username = prev_username or tg_username or None
     original_name = prev_original or tg_name or ""
-    # Ilgari berilgan kulgili nom (kontakt kartasidan) saqlanib qoladi
     funny = prev_funny or None
 
-    # 3) Bugungi hisobotga vaqti bilan saqlash (shu kunda qayta yozilsa — yangilanadi)
-    now = config.now_local()
-    day = now.strftime("%Y-%m-%d")
+    # 5) Bugungi hisobotga vaqti bilan saqlash
     created_at = now.strftime("%Y-%m-%d %H:%M:%S")
     db.save_contact(
         user.id, phone, original_name, username, funny,
@@ -730,10 +812,29 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
     BACKUP.request_sync()
 
-    head = "🔎 <b>Telefon raqami tekshirildi</b>\n\n"
-    time_line = f"🕒 Vaqt: <b>{e(now.strftime('%H:%M'))}</b> • 📅 {e(now.strftime('%d.%m.%Y'))}\n"
+    time_line = f"🕒 Vaqt: <b>{e(now_hm)}</b> • 📅 {e(now.strftime('%d.%m.%Y'))}\n"
     saved_line = "💾 <i>Raqam hisobotga vaqti bilan qo'shildi.</i>"
 
+    if not auto_open:
+        text = "📞 <b>Raqam qabul qilindi</b>\n\n"
+        if original_name:
+            text += f"👤 Ism: <b>{e(original_name)}</b>\n"
+        if username:
+            text += f"🔗 Lichkasi: <b>@{e(username)}</b>\n"
+        text += (
+            f"📞 Raqam: <code>{e(phone)}</code>\n"
+            + time_line
+            + "\n📂 <i>Lichkani avtomatik ochish o'chirilgan — bot lichkani tekshirmadi "
+            + "va tugma bermadi. Yoqish uchun «📂 Lichkani avtomatik ochish» tugmasini bosing.</i>\n"
+            + saved_line
+            + repeat_note
+        )
+        await message.reply_text(
+            text, parse_mode=ParseMode.HTML, link_preview_options=NO_PREVIEW,
+        )
+        return
+
+    head = "🔎 <b>Telefon raqami tekshirildi</b>\n\n"
     if username:
         text = head
         if original_name:
@@ -744,6 +845,7 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             + time_line
             + "\n👆 Lichkasini ochish uchun quyidagi tugmani bosing.\n"
             + saved_line
+            + repeat_note
         )
         await message.reply_text(
             text, parse_mode=ParseMode.HTML, reply_markup=phone_buttons(phone, username),
@@ -767,11 +869,57 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         + "faqat Telegram'ning o'zi aniqlaydi. Ism yoki username esa ilgari saqlangan "
         + "kontaktlardan hamda ochiq t.me sahifasidan topiladi.</i>\n"
         + saved_line
+        + repeat_note
     )
     await message.reply_text(
         text, parse_mode=ParseMode.HTML, reply_markup=phone_buttons(phone),
         link_preview_options=NO_PREVIEW,
     )
+
+
+async def on_auto_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """«📂 Lichkani avtomatik ochish» menyusi: holat + Yoqish/O'chirish tugmalari."""
+    user = update.effective_user
+    message = update.effective_message
+    enabled = db.get_auto_open(user.id)
+    await message.reply_text(
+        auto_menu_text(enabled), parse_mode=ParseMode.HTML,
+        reply_markup=auto_keyboard(enabled), link_preview_options=NO_PREVIEW,
+    )
+
+
+async def on_auto_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """«auto:on» / «auto:off» callback tugmalari."""
+    query = update.callback_query
+    match = re.match(r"^auto:(on|off)$", query.data or "")
+    if not match:
+        await query.answer()
+        return
+    user_id = query.from_user.id
+    want = match.group(1) == "on"
+    current = db.get_auto_open(user_id)
+    changed = current != want
+    if changed:
+        db.set_auto_open(user_id, want)
+        BACKUP.request_sync()
+    if changed:
+        alert = ("✅ Lichkani avtomatik ochish yoqildi" if want
+                 else "🚫 Lichkani avtomatik ochish o'chirildi")
+    else:
+        alert = "Allaqachon yoqilgan" if want else "Allaqachon o'chirilgan"
+    await query.answer(alert)
+    text = auto_menu_text(want)
+    kb = auto_keyboard(want)
+    try:
+        await query.edit_message_text(
+            text, parse_mode=ParseMode.HTML, reply_markup=kb,
+            link_preview_options=NO_PREVIEW,
+        )
+    except TelegramError:
+        try:
+            await query.edit_message_reply_markup(reply_markup=kb)
+        except TelegramError:
+            pass
 
 
 # --------------------------------------------------------------------------
@@ -1096,6 +1244,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     # 1) Menyu tugmalari (AI rejimida ham ustuvor)
+    if norm.startswith("📂") or norm in ("lichkani avtomatik ochish", "avtomatik ochish"):
+        await on_auto_menu(update, context)
+        return
     if norm.startswith("📊") or norm in ("hisobot", "report", "hisobot ber"):
         await send_report(update, context)
         return
@@ -1126,7 +1277,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "lichkasi bo'lmasa kulgili nom bilan saqlab qo'yaman.\n"
         "📞 Yoki <b>telefon raqamini yozing</b> — raqamni vaqti bilan hisobotga "
         "qo'shaman (username yoki ism ma'lum bo'lsa, yozib qo'yaman).\n\n"
-        "Yoki quyidagi tugmalardan foydalaning: 📊 Hisobot • 🧠 Intellekt • ❓ Yordam",
+        "Yoki quyidagi tugmalardan foydalaning: 📊 Hisobot • 🧠 Intellekt • "
+        "📂 Lichkani avtomatik ochish • ❓ Yordam",
         parse_mode=ParseMode.HTML, reply_markup=main_keyboard(),
         link_preview_options=NO_PREVIEW,
     )
@@ -1257,6 +1409,7 @@ def build_application() -> Application:
     # Inline tugmalar
     app.add_handler(CallbackQueryHandler(
         on_export_callback, pattern=r"^exp:(xlsx|docx|pdf):\d{4}-\d{2}-\d{2}$"))
+    app.add_handler(CallbackQueryHandler(on_auto_callback, pattern=r"^auto:(on|off)$"))
     app.add_handler(CallbackQueryHandler(on_ai_off_callback, pattern=r"^ai:off$"))
     app.add_handler(CallbackQueryHandler(on_help_callback, pattern=r"^help$"))
     app.add_handler(CallbackQueryHandler(on_unknown_callback))

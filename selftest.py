@@ -10,9 +10,10 @@ import asyncio
 import inspect
 import io
 import logging
+import os
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +37,8 @@ import db  # noqa: E402
 import names  # noqa: E402
 import reports  # noqa: E402
 import bot  # noqa: E402
+import desktop  # noqa: E402
+import renderctl  # noqa: E402
 from docx import Document  # noqa: E402
 from openpyxl import load_workbook  # noqa: E402
 from telegram.ext import ApplicationHandlerStop  # noqa: E402
@@ -175,12 +178,17 @@ class FakeCallbackQuery:
         self.from_user = user or FakeUser()
         self.answers: list[tuple] = []
         self.markup_edits: list = []
+        self.edited_texts: list[tuple] = []
 
     async def answer(self, text=None, show_alert: bool = False):
         self.answers.append((text, show_alert))
 
     async def edit_message_reply_markup(self, reply_markup=None):
         self.markup_edits.append(reply_markup)
+
+    async def edit_message_text(self, text=None, **kwargs):
+        self.edited_texts.append((text, kwargs))
+        return self.message
 
 
 # --------------------------------------------------------------------------
@@ -478,16 +486,25 @@ async def test_phone_text_lookup():
         assert "Ali Valiyev" in rep5 and "@ali_tg" in rep5 and "14:05" in rep5
         assert reports.export_name(row5) == "Ali Valiyev"
 
-        # 5) Xuddi shu raqam qayta yozilsa — bitta yozuv, vaqt o'zgarmaydi
+        # 5) Xuddi shu raqam 2-marta yuborilsa — matn ko'rinishida ogohlantirish,
+        #    hisobotga qayta qo'shilmaydi, avvalgi vaqt saqlanadi
         fixed_later = datetime(2026, 12, 25, 15, 30, 0, tzinfo=config.TZ)
         with patch(config, "now_local", lambda: fixed_later):
             msg6 = FakeMessage(text="+998 90 111 22 33")
             await bot.on_phone_text(FakeUpdate(message=msg6, user=FakeUser(uid=47)), ctx)
         rows6 = db.get_contacts_for_day(47, day)
         assert len(rows6) == 1 and rows6[0]["created_at"] == "2026-12-25 14:05:00"
+        text6, kwargs6 = msg6.replies[0]
+        assert "OGOHLANTIRISH" in text6 and "allaqachon yuborilgan" in text6
+        assert "+998901112233" in text6 and "14:05" in text6
+        assert "qayta qo'shilmadi" in text6 and "15:30" not in text6
+        assert "Ali Valiyev" in text6 and "@ali_tg" in text6
+        urls6 = [b.url for row_ in kwargs6["reply_markup"].inline_keyboard for b in row_]
+        assert urls6 == ["https://t.me/ali_tg"]
 
         # 5b) Avval kontakt kartasi (kulgili nom bilan), keyin shu raqam matn sifatida:
-        #     kulgili nom va contact_user_id saqlanadi, t.me'dan topilgan username qo'shiladi
+        #     kulgili nom va contact_user_id saqlanadi, t.me'dan topilgan username qo'shiladi,
+        #     oldingi kunda yuborilgani haqida matn eslatma beriladi
         db.save_contact(
             48, "+998909998877", "Vali Karimov", None, "Tarvuzquloq", 555,
             "2026-12-24", "2026-12-24 11:00:00",
@@ -503,6 +520,7 @@ async def test_phone_text_lookup():
         text7, kwargs7 = msg7.replies[0]
         assert "Vali Karimov" in text7 and "@vali_tg" in text7
         assert "Tarvuzquloq" not in text7
+        assert "avval ham yuborilgan" in text7 and "2026-12-24 11:00" in text7
         urls7 = [b.url for row_ in kwargs7["reply_markup"].inline_keyboard for b in row_]
         assert urls7 == ["https://t.me/vali_tg"]
         rep7 = "\n".join(reports.build_report([row7], day))
@@ -870,7 +888,7 @@ async def test_password_gate():
         except ApplicationHandlerStop:
             return True
 
-    with patch(config, "BOT_PASSWORD", "Zilola_917"), \
+    with patch(config, "BOT_PASSWORD", "test_parol_917"), \
          patch(config, "BOT_MAX_ATTEMPTS", 10), \
          patch(config, "BOT_SUPPORT_AFTER", 3), \
          patch(config, "BOT_SUPPORT_USERNAME", "cs_legenda"):
@@ -888,7 +906,7 @@ async def test_password_gate():
         assert "Parol noto'g'ri" in t1 and "9 ta" in t1 and "@cs_legenda" not in t1
         assert db.get_access(uid)["failed_attempts"] == 1
 
-        m2 = FakeMessage(text="zilola_917")  # katta-kichik harf farq qiladi
+        m2 = FakeMessage(text="TEST_PAROL_917")  # katta-kichik harf farq qiladi
         assert await gate(m2) is True
         t2 = m2.replies[-1][0]
         assert "noto'g'ri" in t2 and "8 ta" in t2 and "@cs_legenda" not in t2
@@ -919,7 +937,7 @@ async def test_password_gate():
         assert kw10["reply_markup"].inline_keyboard[0][0].url == "https://t.me/cs_legenda"
 
         # 6) Bloklangan foydalanuvchi to'g'ri parol yozsa ham kira olmaydi
-        mb = FakeMessage(text="Zilola_917")
+        mb = FakeMessage(text="test_parol_917")
         assert await gate(mb) is True
         assert "bloklangansiz" in mb.replies[-1][0] and "@cs_legenda" in mb.replies[-1][0]
         assert db.get_access(uid)["authenticated"] is False
@@ -936,7 +954,7 @@ async def test_password_gate():
         assert q.answers == [("🔐 Avval parolni kiriting.", True)]
 
         # 9) To'g'ri parol (chekkadagi bo'shliqlar bilan) — kirish ochiladi
-        m_ok = FakeMessage(text="  Zilola_917  ")
+        m_ok = FakeMessage(text="  test_parol_917  ")
         assert await gate(m_ok, user_id=78) is True
         t_ok, kw_ok = m_ok.replies[-1]
         assert "Parol to'g'ri" in t_ok and "Salom" in t_ok
@@ -970,6 +988,222 @@ async def test_password_gate():
         assert m_free.replies == []
 
 
+async def test_auto_open_toggle():
+    fresh_db()
+    ctx = FakeContext()
+    uid = 60
+
+    # 1) Standart holat — yoqilgan; menyu tugmasi holat va Yoqish/O'chirish tugmalarini beradi
+    assert db.get_auto_open(uid) is True
+    m = FakeMessage(text="📂 Lichkani avtomatik ochish")
+    await bot.on_text(FakeUpdate(message=m, user=FakeUser(uid=uid)), ctx)
+    assert len(m.replies) == 1
+    text, kwargs = m.replies[0]
+    assert "LICHKANI AVTOMATIK OCHISH" in text and "Yoqilgan" in text
+    kb = kwargs["reply_markup"].inline_keyboard
+    assert [(b.text, b.callback_data) for row in kb for b in row] == [
+        ("✅ Yoqilgan", "auto:on"), ("O'chirish", "auto:off"),
+    ]
+
+    # 2) «O'chirish» callback — holat o'zgaradi, xabar tahrirlanadi
+    q = FakeCallbackQuery("auto:off", FakeMessage(), FakeUser(uid=uid))
+    await bot.on_auto_callback(
+        FakeUpdate(message=None, user=FakeUser(uid=uid), callback_query=q), ctx)
+    assert db.get_auto_open(uid) is False
+    assert q.answers and "o'chirildi" in q.answers[0][0]
+    et, ek = q.edited_texts[0]
+    assert "O'chirilgan" in et
+    kb2 = ek["reply_markup"].inline_keyboard
+    assert [(b.text, b.callback_data) for row in kb2 for b in row] == [
+        ("Yoqish", "auto:on"), ("🚫 O'chirilgan", "auto:off"),
+    ]
+    # Qayta o'chirish — holat o'zgarmaydi
+    q2 = FakeCallbackQuery("auto:off", FakeMessage(), FakeUser(uid=uid))
+    await bot.on_auto_callback(
+        FakeUpdate(message=None, user=FakeUser(uid=uid), callback_query=q2), ctx)
+    assert db.get_auto_open(uid) is False
+    assert "Allaqachon" in q2.answers[0][0]
+
+    # 3) O'chirilgan holatda raqam: t.me qidirilmaydi, tugma yo'q, raqam hisobotga qo'shiladi
+    day = "2026-12-25"
+    fixed = datetime(2026, 12, 25, 13, 40, 0, tzinfo=config.TZ)
+    calls: list[str] = []
+
+    async def fake_lookup(phone):
+        calls.append(phone)
+        return ("Ali", "ali_tg")
+
+    with patch(config, "now_local", lambda: fixed), \
+         patch(bot, "lookup_telegram_by_phone", fake_lookup):
+        mp = FakeMessage(text="+998 90 123 45 67")
+        await bot.on_phone_text(FakeUpdate(message=mp, user=FakeUser(uid=uid)), ctx)
+    assert calls == []
+    rows = db.get_contacts_for_day(uid, day)
+    assert len(rows) == 1 and rows[0]["phone"] == "+998901234567"
+    assert rows[0]["username"] is None and rows[0]["original_name"] == ""
+    assert rows[0]["created_at"] == "2026-12-25 13:40:00"
+    t3, k3 = mp.replies[0]
+    assert "o'chirilgan" in t3 and "+998901234567" in t3 and "13:40" in t3
+    assert "qo'shildi" in t3 and "tugma bermadi" in t3
+    assert k3.get("reply_markup") is None
+    # Takror yuborilsa — o'chirilgan holatda ham ogohlantirish, tugmasiz
+    mp_dup = FakeMessage(text="+998 90 123 45 67")
+    with patch(config, "now_local", lambda: fixed):
+        await bot.on_phone_text(FakeUpdate(message=mp_dup, user=FakeUser(uid=uid)), ctx)
+    td, kd = mp_dup.replies[0]
+    assert "OGOHLANTIRISH" in td and "qayta qo'shilmadi" in td and "13:40" in td
+    assert kd.get("reply_markup") is None
+
+    # 4) Qayta yoqish
+    q3 = FakeCallbackQuery("auto:on", FakeMessage(), FakeUser(uid=uid))
+    await bot.on_auto_callback(
+        FakeUpdate(message=None, user=FakeUser(uid=uid), callback_query=q3), ctx)
+    assert db.get_auto_open(uid) is True
+    assert "yoqildi" in q3.answers[0][0]
+
+    # 5) AI rejimi yoqilgan bo'lsa ham menyu tugmasi ustuvor; ai_mode saqlanib qoladi
+    db.set_ai_mode(uid, True)
+    m4 = FakeMessage(text="📂 Lichkani avtomatik ochish")
+    await bot.on_text(FakeUpdate(message=m4, user=FakeUser(uid=uid)), ctx)
+    assert "LICHKANI AVTOMATIK OCHISH" in m4.replies[0][0]
+    db.set_auto_open(uid, False)
+    assert db.get_ai_mode(uid) is True
+
+    # 6) Sozlama bulutli zaxira eksport/importida saqlanadi
+    data = db.export_all()
+    s = [x for x in data["settings"] if x["user_id"] == uid][0]
+    assert s["auto_open"] == 0 and s["ai_mode"] == 1
+    fresh_db()
+    assert db.get_auto_open(uid) is True  # bo'sh baza — standart yoqilgan
+    assert db.get_ai_mode(uid) is False
+    db.import_all(data)
+    assert db.get_auto_open(uid) is False and db.get_ai_mode(uid) is True
+    # Eski formatdagi zaxira (auto_open yo'q) — yoqilgan hisoblanadi
+    db.import_all({"settings": [{"user_id": 61, "ai_mode": 1, "updated_at": "x"}]})
+    assert db.get_auto_open(61) is True and db.get_ai_mode(61) is True
+
+    # 7) Eski baza (auto_open ustuni yo'q) avtomatik yangilanadi
+    import sqlite3
+    old_path = config.DATA_DIR / "old_schema.db"
+    if old_path.exists():
+        old_path.unlink()
+    con = sqlite3.connect(str(old_path))
+    con.execute("CREATE TABLE settings (user_id INTEGER PRIMARY KEY, ai_mode INTEGER NOT NULL DEFAULT 0, updated_at TEXT)")
+    con.execute("INSERT INTO settings (user_id, ai_mode, updated_at) VALUES (62, 1, 'x')")
+    con.commit()
+    con.close()
+    with patch(config, "DB_PATH", old_path):
+        db.init_db()
+        assert db.get_auto_open(62) is True and db.get_ai_mode(62) is True
+        assert db.get_auto_open(63) is True
+        db.set_auto_open(63, False)
+        assert db.get_auto_open(63) is False and db.get_ai_mode(63) is False
+
+
+def test_render_control():
+    # 1) Sozlamalar bo'lmasa — Render boshqaruvi o'chirilgan, --resume ogohlantiradi
+    with patch(config, "RENDER_API_KEY", ""), \
+         patch(config, "RENDER_SERVICE_ID", ""), \
+         patch(config, "RENDER_HEALTH_URL", ""):
+        assert renderctl.configured() is False
+        out = io.StringIO()
+        with redirect_stdout(out):
+            assert desktop.cli_resume() == 1
+        assert "RENDER_API_KEY" in out.getvalue()
+
+    st = {"suspended": "not_suspended", "calls": []}
+
+    def fake_call(method, path, timeout=20.0):
+        st["calls"].append((method, path))
+        if path.endswith("/suspend"):
+            st["suspended"] = "suspended"
+            return 202, None
+        if path.endswith("/resume"):
+            st["suspended"] = "not_suspended"
+            return 202, None
+        return 200, {"suspended": st["suspended"]}
+
+    health_seq: list[int] = []
+
+    def fake_health(timeout=12.0):
+        health_seq.append(1)
+        return len(health_seq) >= 2  # birinchi urinish hali 503, keyin 200
+
+    with patch(config, "RENDER_API_KEY", "rnd_test"), \
+         patch(config, "RENDER_SERVICE_ID", "srv-test"), \
+         patch(config, "RENDER_HEALTH_URL", "https://example.test/"), \
+         patch(renderctl, "_call", fake_call), \
+         patch(renderctl, "health_ok", fake_health):
+        assert renderctl.configured() is True
+        assert renderctl.service_state() == "not_suspended"
+
+        # 2) Suspend: POST + holat 'suspended' bo'lguncha kutish
+        st["calls"].clear()
+        assert renderctl.suspend_and_wait(timeout=2, poll=0.01) is True
+        assert st["calls"] == [
+            ("POST", "/services/srv-test/suspend"),
+            ("GET", "/services/srv-test"),
+        ]
+
+        # 3) Resume: POST + 'not_suspended' + health 200 bo'lguncha kutish
+        st["calls"].clear()
+        assert renderctl.resume_and_wait(timeout=2, poll=0.01) is True
+        assert st["calls"] == [
+            ("POST", "/services/srv-test/resume"),
+            ("GET", "/services/srv-test"),
+        ]
+        assert len(health_seq) == 2
+
+        # 4) --resume (zaxira usul) muvaffaqiyatli yakunlanganda 0 qaytaradi
+        out = io.StringIO()
+        with redirect_stdout(out):
+            assert desktop.cli_resume() == 0
+        assert "qayta yoqildi" in out.getvalue()
+        assert st["calls"][-2:] == [
+            ("POST", "/services/srv-test/resume"),
+            ("GET", "/services/srv-test"),
+        ]
+
+        # 4b) Oyna ochiq bo'lsa (qulf band bo'lsa) --resume Render'ni qaytarmaydi
+        if os.name == "nt":
+            import msvcrt
+
+            assert desktop._acquire_single_instance() is True
+            try:
+                assert desktop._window_is_open() is True
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    assert desktop.cli_resume() == 1
+                assert "oynasi ochiq" in out.getvalue()
+            finally:
+                desktop._LOCK_HANDLE.seek(0)
+                msvcrt.locking(desktop._LOCK_HANDLE.fileno(), msvcrt.LK_UNLCK, 1)
+                desktop._LOCK_HANDLE.close()
+                desktop._LOCK_HANDLE = None
+            assert desktop._window_is_open() is False
+
+        # 5) Health hech qachon 200 bo'lmasa — False; --resume 2 qaytaradi
+        with patch(renderctl, "health_ok", lambda timeout=12.0: False):
+            assert renderctl.resume_and_wait(timeout=0.05, poll=0.01) is False
+        with patch(renderctl, "resume_and_wait", lambda timeout=90.0: False):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                assert desktop.cli_resume() == 2
+            assert "javob bermayapti" in out.getvalue()
+
+        # 6) Suspend holatga o'tmasa — vaqt tugagach False
+        def stuck_call(method, path, timeout=20.0):
+            return (202, None) if method == "POST" else (200, {"suspended": "not_suspended"})
+
+        with patch(renderctl, "_call", stuck_call):
+            assert renderctl.suspend_and_wait(timeout=0.05, poll=0.01) is False
+
+    # 7) pythonw orqali ishga tushirilganda bot uchun python.exe tanlanadi
+    with patch(sys, "executable", str(Path(sys.executable).with_name("pythonw.exe"))):
+        chosen = desktop._python_exe()
+        assert chosen.lower().endswith("python.exe") and "pythonw" not in chosen.lower()
+
+
 def test_cloud_helpers_disabled():
     assert config.backup_enabled() is False
     assert ai.enabled() in (True, False)  # .env bo'lsa ham xato bermaydi
@@ -990,6 +1224,8 @@ TESTS = [
     test_report_chunking_and_exports,
     test_ai_mode,
     test_password_gate,
+    test_auto_open_toggle,
+    test_render_control,
     test_cloud_helpers_disabled,
 ]
 

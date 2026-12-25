@@ -91,5 +91,13 @@ def backup_enabled() -> bool:
     return bool(GITHUB_BACKUP_TOKEN and GITHUB_BACKUP_REPO)
 
 
+# --- Kompyuterda (lokal) ishlatish: Render xizmatini boshqarish ---
+# Kompyuterda botni ishga tushirishdan oldin Render'dagi nusxani to'xtatish (suspend)
+# va oyna yopilganda qayta yoqish (resume) uchun. Render muhitida kerak emas.
+RENDER_API_KEY = env("RENDER_API_KEY")
+RENDER_SERVICE_ID = env("RENDER_SERVICE_ID")
+RENDER_HEALTH_URL = env("RENDER_HEALTH_URL")
+
+
 def now_local() -> datetime:
     return datetime.now(TZ)

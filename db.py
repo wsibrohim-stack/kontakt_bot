@@ -25,6 +25,7 @@ CREATE INDEX IF NOT EXISTS idx_contacts_user_day ON contacts(user_id, day);
 CREATE TABLE IF NOT EXISTS settings (
     user_id INTEGER PRIMARY KEY,
     ai_mode INTEGER NOT NULL DEFAULT 0,
+    auto_open INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT
 );
 CREATE TABLE IF NOT EXISTS access (
@@ -47,6 +48,12 @@ def _connect() -> sqlite3.Connection:
 def init_db() -> None:
     with _connect() as con:
         con.executescript(SCHEMA)
+        # Eski bazalarga yangi ustunlarni qo'shish (migratsiya)
+        cols = {row["name"] for row in con.execute("PRAGMA table_info(settings)").fetchall()}
+        if "auto_open" not in cols:
+            con.execute(
+                "ALTER TABLE settings ADD COLUMN auto_open INTEGER NOT NULL DEFAULT 1"
+            )
 
 
 def _row(row: sqlite3.Row | None) -> dict | None:
@@ -151,6 +158,17 @@ def get_known_contact_for_phone(user_id: int, phone: str) -> dict | None:
     return info
 
 
+def get_previous_contact(user_id: int, phone: str, day: str) -> dict | None:
+    """Shu raqam oldingi kunlarda yuborilgan bo'lsa — eng oxirgi yozuvni qaytaradi."""
+    with _connect() as con:
+        row = con.execute(
+            "SELECT * FROM contacts WHERE user_id = ? AND phone = ? AND day < ? "
+            "ORDER BY day DESC, created_at DESC, id DESC LIMIT 1",
+            (user_id, phone, day),
+        ).fetchone()
+    return _row(row)
+
+
 def get_funny_names(user_id: int) -> set[str]:
     with _connect() as con:
         rows = con.execute(
@@ -178,6 +196,32 @@ def set_ai_mode(user_id: int, enabled: bool) -> None:
             INSERT INTO settings (user_id, ai_mode, updated_at) VALUES (?, ?, ?)
             ON CONFLICT(user_id) DO UPDATE SET
                 ai_mode = excluded.ai_mode,
+                updated_at = excluded.updated_at
+            """,
+            (user_id, 1 if enabled else 0, now),
+        )
+
+
+# --- Sozlama: «Lichkani avtomatik ochish» (standart — yoqilgan) ---
+
+def get_auto_open(user_id: int) -> bool:
+    """Telefon raqami kelganda lichkani avtomatik tekshirish/ochish yoqilganmi."""
+    with _connect() as con:
+        row = con.execute(
+            "SELECT auto_open FROM settings WHERE user_id = ?", (user_id,)
+        ).fetchone()
+    return bool(row["auto_open"]) if row else True
+
+
+def set_auto_open(user_id: int, enabled: bool) -> None:
+    now = datetime.now(config.TZ).strftime("%Y-%m-%d %H:%M:%S")
+    with _connect() as con:
+        con.execute(
+            """
+            INSERT INTO settings (user_id, ai_mode, auto_open, updated_at)
+            VALUES (?, 0, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                auto_open = excluded.auto_open,
                 updated_at = excluded.updated_at
             """,
             (user_id, 1 if enabled else 0, now),
@@ -302,14 +346,21 @@ def import_all(data: dict) -> None:
         for s in settings:
             if not isinstance(s, dict) or s.get("user_id") is None:
                 continue
+            auto_val = s.get("auto_open", 1)
             con.execute(
                 """
-                INSERT INTO settings (user_id, ai_mode, updated_at) VALUES (?, ?, ?)
+                INSERT INTO settings (user_id, ai_mode, auto_open, updated_at)
+                VALUES (?, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     ai_mode = excluded.ai_mode,
+                    auto_open = excluded.auto_open,
                     updated_at = excluded.updated_at
                 """,
-                (int(s["user_id"]), 1 if s.get("ai_mode") else 0, s.get("updated_at")),
+                (
+                    int(s["user_id"]), 1 if s.get("ai_mode") else 0,
+                    1 if auto_val not in (0, False, "0") else 0,
+                    s.get("updated_at"),
+                ),
             )
         for a in access:
             if not isinstance(a, dict) or a.get("user_id") is None:
