@@ -127,7 +127,8 @@ maxsus oyna orqali amalga oshiriladi:
 Muhim:
 
 - Bot kompyuterda ishlayotganda oynani yopmang va kompyuterni o'chirmang — aks holda bot
-  ishlamay qoladi (Render'dagi nusxa to'xtatilgan bo'lib qoladi).
+  ishlamay qoladi (Render'dagi nusxa to'xtatilgan bo'lib qoladi). Oynadagi jurnal
+  `data/desktop.log` fayliga ham yozib boriladi.
 - Agar oyna kutilmaganda yopilsa yoki kompyuter o'chib ketsa, Render'dagi botni qayta yoqish
   uchun ish stolidagi **«Render botni qaytarish»** yorlig'ini (yoki `render_qaytarish.bat` ni)
   ikki marta bosing.

@@ -31,10 +31,34 @@ MUTED = "#475569"
 
 # Bir vaqtda faqat bitta oyna ochiq bo'lishi uchun qulf (fayl ochiq turishi kerak)
 _LOCK_HANDLE = None
+LOG_PATH = BASE_DIR / "data" / "desktop.log"
 
 
 def _short(exc: BaseException | str) -> str:
     return str(exc).replace("\r", " ").replace("\n", " ")[:200]
+
+
+def _file_log(line: str) -> None:
+    """Oynadagi jurnal qatorini data/desktop.log fayliga ham yozadi."""
+    try:
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(f"[{stamp}] {line}\n")
+    except OSError:
+        pass
+
+
+def _trim_log_file() -> None:
+    """Jurnal fayli juda kattalashsa, eskisini .old ga almashtiradi."""
+    try:
+        if LOG_PATH.exists() and LOG_PATH.stat().st_size > 1_000_000:
+            old = LOG_PATH.with_suffix(".log.old")
+            if old.exists():
+                old.unlink()
+            LOG_PATH.replace(old)
+    except OSError:
+        pass
 
 
 def _acquire_single_instance() -> bool:
@@ -202,6 +226,7 @@ def run_gui() -> int:
             self.events.put((kind, payload))
 
         def _append_log(self, line: str) -> None:
+            _file_log(line)
             self.log_box.configure(state="normal")
             self.log_box.insert("end", line + "\n")
             try:
@@ -516,6 +541,7 @@ def run_gui() -> int:
         root.destroy()
         return 0
 
+    _trim_log_file()
     root = tk.Tk()
     DesktopApp(root)
     root.mainloop()
