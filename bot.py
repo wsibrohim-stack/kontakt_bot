@@ -43,6 +43,7 @@ from telegram.ext import (
     filters,
 )
 
+import httpx
 import ai
 import cloud
 import config
@@ -243,6 +244,72 @@ class PhoneTextFilter(filters.MessageFilter):
 
 
 # --------------------------------------------------------------------------
+# Telefon raqami egasini t.me sahifasidan aniqlashga urinish (best-effort)
+# --------------------------------------------------------------------------
+
+_TG_WEB_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+    ),
+    "Accept-Language": "uz,en;q=0.9",
+}
+_TG_TITLE_RE = re.compile(r'<div class="tgme_page_title"[^>]*>(.*?)</div>', re.S | re.I)
+_TG_EXTRA_RE = re.compile(r'<div class="tgme_page_extra"[^>]*>(.*?)</div>', re.S | re.I)
+_TAG_RE = re.compile(r"<[^>]+>")
+_TG_USERNAME_RE = re.compile(r"@([A-Za-z][A-Za-z0-9_]{3,31})")
+
+
+def parse_tg_phone_page(page_html: str) -> tuple[str, str]:
+    """t.me/+raqam sahifasidan (ism, username) ni ajratib oladi.
+
+    Agar raqam bo'yicha ochiq profil ko'rsatilmasa (umumiy «Chat with +...»
+    sahifasi) — ("", "") qaytaradi. Bot API'dan farqli, bu ma'lumot faqat
+    raqam egasi o'z raqamini Telegram'da ochiq qoldirgan bo'lsa ko'rinadi.
+    """
+    raw = page_html or ""
+    if "tgme_icon_group" in raw:
+        return "", ""
+
+    def _text(pattern: re.Pattern) -> str:
+        m = pattern.search(raw)
+        if not m:
+            return ""
+        txt = html.unescape(_TAG_RE.sub(" ", m.group(1)))
+        return re.sub(r"\s+", " ", txt).strip()
+
+    title = _text(_TG_TITLE_RE)
+    extra = _text(_TG_EXTRA_RE)
+    low = title.lower()
+    if not title or low.startswith("chat with") or title.startswith("+"):
+        return "", ""
+    name = re.sub(r"[\s✔✓]+$", "", title).strip()
+    if not name:
+        return "", ""
+    m = _TG_USERNAME_RE.search(extra)
+    if not m:
+        m = re.search(r'tg://resolve\?domain=([A-Za-z][A-Za-z0-9_]{3,31})', raw)
+    username = m.group(1) if m else ""
+    return name, username
+
+
+async def lookup_telegram_by_phone(phone: str) -> tuple[str, str]:
+    """t.me/+raqam orqali ochiq ism/username ni olishga urinadi (xato bo'lsa — bo'sh)."""
+    digits = re.sub(r"\D", "", phone or "")
+    if len(digits) < 10:
+        return "", ""
+    try:
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+            resp = await client.get(f"https://t.me/+{digits}", headers=_TG_WEB_HEADERS)
+        if resp.status_code != 200:
+            return "", ""
+        return parse_tg_phone_page(resp.text)
+    except Exception as exc:  # noqa: BLE001
+        log.info("t.me telefon tekshiruvi xatosi: %s", _short(exc))
+        return "", ""
+
+
+# --------------------------------------------------------------------------
 # Bulutli zaxira (GitHub)
 # --------------------------------------------------------------------------
 
@@ -343,8 +410,9 @@ def welcome_text(user) -> str:
         "Men — kontakt yordamchisiman. Menga kontakt yuboring yoki telefon raqamini yozing:\n"
         "• 📇 <b>Kontakt kartasi</b> (skrepka → Kontakt): lichkasi (username) bo'lsa — "
         "topib, ko'rsatib beraman; bo'lmasa — saqlab, <b>kulgili nom</b> bilan qaytaraman.\n"
-        "• 📞 <b>Telefon raqami</b> (matn): kontaktga qo'shmayman — lichkasini ochish "
-        "havolasini beraman.\n\n"
+        "• 📞 <b>Telefon raqami</b> (matn): raqamni vaqti bilan hisobotga qo'shaman; "
+        "Telegram ismi yoki username'i ma'lum bo'lsa yozib qo'yaman, "
+        "lichkasini ochish havolasini beraman.\n\n"
         "📊 <b>Hisobot</b> — bugungi saqlangan kontaktlar ro'yxati (nomi va vaqti bilan)\n"
         "🧠 <b>Intellekt</b> — sun'iy intellekt bilan suhbat\n"
         "❓ <b>Yordam</b> — batafsil qo'llanma"
@@ -613,11 +681,14 @@ async def on_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Matn ko'rinishidagi telefon raqami: kontaktga SAQLAMAYDI.
+    """Matn ko'rinishidagi telefon raqami.
 
-    Avval shu foydalanuvchi ilgari kontakt kartasi orqali yuborgan raqamlar orasidan
-    username qidiriladi. Topilsa — @username va lichkasi havolasi beriladi.
-    Topilmasa — bitta «👤 Lichkasini ochish» tugmasi (t.me/+raqam?profile) yuboriladi.
+    Raqam vaqti bilan bugungi hisobotga qo'shiladi (kontakt kartasi yuborilmaydi).
+    Ma'lumotlar shu foydalanuvchi ilgari kontakt kartasi orqali yuborgan
+    raqamlardan olinadi; bo'lmasa t.me/+raqam sahifasidan ochiq Telegram ismi
+    yoki username'i aniqlanishga uriniladi. Username topilsa — qo'shimcha sifatida
+    yoziladi; Ism/username raqamdan oldin ko'rsatiladi. Topilmasa — bitta
+    «👤 Lichkasini ochish» tugmasi (t.me/+raqam?profile) beriladi.
     """
     user = update.effective_user
     message = update.effective_message
@@ -633,38 +704,68 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
         return
 
-    username = db.get_username_for_phone(user.id, phone)
+    # 1) Ilgari saqlangan kontaktlardan ma'lumot (ism, username, kulgili nom)
+    prev = db.get_known_contact_for_phone(user.id, phone) or {}
+    prev_username = (prev.get("username") or "").strip().lstrip("@")
+    prev_original = (prev.get("original_name") or "").strip()
+    if prev_original == "Noma'lum":
+        prev_original = ""
+    prev_funny = (prev.get("funny_name") or "").strip()
+
+    # 2) t.me/+raqam orqali ochiq Telegram ismi/username'ini aniqlashga urinish
+    tg_name, tg_username = await lookup_telegram_by_phone(phone)
+
+    username = prev_username or tg_username or None
+    original_name = prev_original or tg_name or ""
+    # Ilgari berilgan kulgili nom (kontakt kartasidan) saqlanib qoladi
+    funny = prev_funny or None
+
+    # 3) Bugungi hisobotga vaqti bilan saqlash (shu kunda qayta yozilsa — yangilanadi)
+    now = config.now_local()
+    day = now.strftime("%Y-%m-%d")
+    created_at = now.strftime("%Y-%m-%d %H:%M:%S")
+    db.save_contact(
+        user.id, phone, original_name, username, funny,
+        prev.get("contact_user_id"), day, created_at,
+    )
+    BACKUP.request_sync()
+
     head = "🔎 <b>Telefon raqami tekshirildi</b>\n\n"
-    phone_line = f"📞 Raqam: <code>{e(phone)}</code>\n"
+    time_line = f"🕒 Vaqt: <b>{e(now.strftime('%H:%M'))}</b> • 📅 {e(now.strftime('%d.%m.%Y'))}\n"
+    saved_line = "💾 <i>Raqam hisobotga vaqti bilan qo'shildi.</i>"
 
     if username:
-        text = (
-            head
-            + phone_line
-            + f"🔗 Lichkasi (username): <b>@{e(username)}</b>\n\n"
-            + "👆 Lichkasini ochish uchun quyidagi tugmani bosing.\n"
-            + "💾 <i>Bu raqam kontaktlar ro'yxatiga qo'shilmadi.</i>"
+        text = head
+        if original_name:
+            text += f"👤 Ism: <b>{e(original_name)}</b>\n"
+        text += (
+            f"🔗 Lichkasi (username): <b>@{e(username)}</b>\n"
+            + f"📞 Raqam: <code>{e(phone)}</code>\n"
+            + time_line
+            + "\n👆 Lichkasini ochish uchun quyidagi tugmani bosing.\n"
+            + saved_line
         )
-        kb = phone_buttons(phone, username)
         await message.reply_text(
-            text, parse_mode=ParseMode.HTML, reply_markup=kb,
+            text, parse_mode=ParseMode.HTML, reply_markup=phone_buttons(phone, username),
             link_preview_options=NO_PREVIEW,
         )
         return
 
-    text = (
-        head
-        + phone_line
-        + "🔗 Username: <i>aniqlanmadi</i>\n\n"
-        + "👆 Lichkasini ochish uchun quyidagi tugmani bosing.\n\n"
+    text = head
+    if original_name:
+        text += f"👤 Ism: <b>{e(original_name)}</b>\n"
+    text += (
+        f"📞 Raqam: <code>{e(phone)}</code>\n"
+        + "🔗 Username: <i>aniqlanmadi</i>\n"
+        + time_line
+        + "\n👆 Lichkasini ochish uchun quyidagi tugmani bosing.\n\n"
         + "ℹ️ <b>Eslatma:</b> agar bu nomer orqali Telegram'da ro'yxatdan o'tilmagan "
         + "bo'lsa yoki hisob mavjud bo'lmasa, Telegram «Bu nomerga Telegram ochilmagan» "
-        + "deb ko'rsatadi.\n\n"
-        + "🤖 <i>Telegram Bot API orqali raqamning Telegram'da mavjudligini oldindan "
-        + "tekshirib bo'lmaydi — buni faqat tugma orqali Telegram'ning o'zi aniqlaydi. "
-        + "Username esa siz ilgari kontakt kartasi orqali yuborgan raqamlar orasidan "
-        + "tekshiriladi.</i>\n"
-        + "💾 <i>Bu raqam kontaktlar ro'yxatiga qo'shilmadi.</i>"
+        + "deb ko'rsatadi.\n"
+        + "🤖 <i>Telegram Bot API raqam egasining ismini va username'ini bermaydi — "
+        + "ular faqat ilgari saqlangan kontaktlardan yoki ochiq t.me sahifasidan "
+        + "aniqlanadi.</i>\n"
+        + saved_line
     )
     await message.reply_text(
         text, parse_mode=ParseMode.HTML, reply_markup=phone_buttons(phone),
@@ -706,8 +807,8 @@ async def send_report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             "📭 <b>Bugun hali kontakt saqlanmagan.</b>\n\n"
             "📇 Menga <b>kontakt kartasi</b> yuboring — lichkasini topib beraman, "
             "lichkasi bo'lmasa kulgili nom bilan saqlab qo'yaman.\n"
-            "📞 <i>Matn ko'rinishidagi telefon raqami kontaktga saqlanmaydi — u orqali "
-            "faqat lichkasini ochish havolasi beriladi.</i>",
+            "📞 Yoki <b>telefon raqamini yozing</b> — raqamni vaqti bilan hisobotga "
+            "qo'shaman (username yoki ism ma'lum bo'lsa, yozib qo'yaman).",
             parse_mode=ParseMode.HTML, reply_markup=main_keyboard(),
             link_preview_options=NO_PREVIEW,
         )
@@ -1022,8 +1123,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await message.reply_text(
         "📇 Menga <b>kontakt kartasi</b> yuboring — lichkasini topib beraman, "
         "lichkasi bo'lmasa kulgili nom bilan saqlab qo'yaman.\n"
-        "📞 <i>Matn ko'rinishidagi telefon raqami kontaktga saqlanmaydi — u orqali "
-        "faqat lichkasini ochish havolasi beriladi.</i>\n\n"
+        "📞 Yoki <b>telefon raqamini yozing</b> — raqamni vaqti bilan hisobotga "
+        "qo'shaman (username yoki ism ma'lum bo'lsa, yozib qo'yaman).\n\n"
         "Yoki quyidagi tugmalardan foydalaning: 📊 Hisobot • 🧠 Intellekt • ❓ Yordam",
         parse_mode=ParseMode.HTML, reply_markup=main_keyboard(),
         link_preview_options=NO_PREVIEW,

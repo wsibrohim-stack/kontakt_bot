@@ -115,6 +115,42 @@ def get_username_for_phone(user_id: int, phone: str) -> str | None:
     return (row["username"] or "").strip().lstrip("@") or None
 
 
+def get_known_contact_for_phone(user_id: int, phone: str) -> dict | None:
+    """Shu foydalanuvchining raqam bo'yicha ma'lum kontakt ma'lumotlari.
+
+    Turli kunlardagi yozuvlardan eng to'liq ma'lumot yig'iladi: username,
+    original_name (Telegram ismi) va funny_name (kulgili nom). Topilmasa — None.
+    """
+    with _connect() as con:
+        rows = con.execute(
+            "SELECT * FROM contacts WHERE user_id = ? AND phone = ? "
+            "ORDER BY day DESC, created_at DESC, id DESC",
+            (user_id, phone),
+        ).fetchall()
+    if not rows:
+        return None
+    info = {"original_name": "", "username": None, "funny_name": None,
+            "contact_user_id": None}
+    for row in rows:
+        d = dict(row)
+        if not info["contact_user_id"] and d.get("contact_user_id"):
+            info["contact_user_id"] = d.get("contact_user_id")
+        uname = (d.get("username") or "").strip().lstrip("@")
+        orig = (d.get("original_name") or "").strip()
+        if orig in ("", "Noma'lum"):
+            orig = ""
+        funny = (d.get("funny_name") or "").strip()
+        if not info["username"] and uname:
+            info["username"] = uname
+        if not info["original_name"] and orig:
+            info["original_name"] = orig
+        if not info["funny_name"] and funny:
+            info["funny_name"] = funny
+        if info["username"] and info["original_name"] and info["funny_name"]:
+            break
+    return info
+
+
 def get_funny_names(user_id: int) -> set[str]:
     with _connect() as con:
         rows = con.execute(

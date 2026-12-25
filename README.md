@@ -2,9 +2,9 @@
 
 Telegram bot: kontakt kartasi yuborsangiz uning **lichkasini (username)** topib beradi,
 lichkasi bo'lmasa kontaktni saqlab, **kulgili nom** bilan qaytarib beradi. Matn ko'rinishidagi
-telefon raqami esa kontaktga saqlanmaydi — bot uning lichkasini ochish havolasini beradi.
-Kunlik hisobot va Excel / Word / PDF eksport, sun'iy intellekt bilan suhbat, parol himoyasi
-hamda uyqu rejimi mavjud.
+telefon raqami esa vaqti bilan hisobotga qo'shiladi; Telegram ismi yoki username'i ma'lum bo'lsa
+yozib qo'yiladi. Kunlik hisobot va Excel / Word / PDF eksport, sun'iy intellekt bilan suhbat,
+parol himoyasi hamda uyqu rejimi mavjud.
 
 ## Imkoniyatlar
 
@@ -18,10 +18,15 @@ hamda uyqu rejimi mavjud.
   - Agar raqam orqali Telegram'da ro'yxatdan o'tilmagan bo'lsa yoki hisob mavjud bo'lmasa, Telegram
     «Bu nomerga Telegram ochilmagan» deb ko'rsatadi (bot buni oldindan bila olmaydi).
 - **Telefon raqami (matn ko'rinishida)**
-  - Kontaktga **saqlanmaydi** va kulgili nom berilmaydi.
-  - Avval shu foydalanuvchi ilgari kontakt kartasi orqali yuborgan raqamlar orasidan username
-    tekshiriladi: topilsa `@username` va uning havolasi ko'rsatiladi.
-  - Topilmasa bitta «👤 Lichkasini ochish» tugmasi (`https://t.me/+<raqam>?profile`) beriladi;
+  - Raqam **vaqti bilan bugungi hisobotga qo'shiladi** (kontakt kartasi yuborilmaydi, yangi
+    kulgili nom berilmaydi).
+  - Avval shu foydalanuvchi ilgari saqlagan kontaktlardan raqam bo'yicha Telegram ismi,
+    username va bo'lsa kulgili nom olinadi. Bo'lmasa ochiq `https://t.me/+<raqam>` sahifasidan
+    ism/username aniqlanishga uriniladi (raqam egasi telefonini ochiq qoldirgan bo'lsa).
+  - Telegram ismi yoki username topilsa, ular **raqamdan oldin** yoziladi; username qo'shimcha
+    ma'lumot sifatida ham saqlanadi va hisobotda `🔗 Lichkasi: @username` ko'rinadi.
+  - Ism ham, username ham topilmasa ham raqam hisobotda qoladi (sarlavhada raqamning o'zi
+    turadi) va bitta «👤 Lichkasini ochish» tugmasi (`https://t.me/+<raqam>?profile`) beriladi;
     nomer Telegram'da ro'yxatdan o'tmagan bo'lsa, Telegram «Bu nomerga Telegram ochilmagan» deb
     ko'rsatadi.
   - Telegram Bot API telefon raqamidan username'ni to'g'ridan-to'g'ri aniqlay olmaydi; telefon
@@ -35,13 +40,15 @@ hamda uyqu rejimi mavjud.
   - `🧠 Intellekt` | `📊 Hisobot`
   - `❓ Yordam` — to'liq kenglikdagi katta tugma
 - **📊 Hisobot** — bugungi kontaktlar ro'yxati: kulgili nomli kontaktlar chatda **faqat kulgili
-  nomi** bilan ko'rinadi; username'li kontaktlar ismi va `@username` bilan ko'rsatiladi.
-  Hisobot chiroyli HTML dizaynda, 4096 belgidan uzun bo'lsa bir nechta xabarga bo'lib yuboriladi.
-  Xabar tagida inline tugmalar: `📗 Excel`, `📝 Word`, `📄 PDF`, `❓ Yordam`.
+  nomi** bilan ko'rinadi; matn orqali yuborilgan raqamlar vaqti bilan, ism/username bo'lsa ular
+  raqamdan oldin ko'rsatiladi. Hisobot chiroyli HTML dizaynda, 4096 belgidan uzun bo'lsa bir
+  nechta xabarga bo'lib yuboriladi. Xabar tagida inline tugmalar: `📗 Excel`, `📝 Word`,
+  `📄 PDF`, `❓ Yordam`.
 - **Fayl eksporti** — tugma bosilganda kontaktlar `kontaktlar_YYYY-MM-DD.xlsx/.docx/.pdf` fayl
   ko'rinishida yuboriladi. Faylda ism ustunida **Telegram ismi yoki username** yoziladi, kulgili
-  nom esa qavs ichida bo'ladi (masalan, `Vali Karimov (Tarvuzquloq)`). Shuningdek chatga `excel`,
-  `word`, `pdf` yoki `hujjat` deb yozish ham yetarli.
+  nom esa qavs ichida bo'ladi (masalan, `Vali Karimov (Tarvuzquloq)`). Ism ham, username ham
+  noma'lum bo'lsa (faqat raqam yozilgan bo'lsa), ustunda raqamning o'zi turadi. Shuningdek chatga
+  `excel`, `word`, `pdf` yoki `hujjat` deb yozish ham yetarli.
 - **🧠 Intellekt** — OpenAI-mos API orqali AI bilan suhbat. Javoblarda o'rinli emojilar ishlatiladi,
   lekin `👍` emojisi umuman ishlatilmaydi (model promptida taqiqlangan va javobdan avtomatik
   tozalanadi). Tugma yoki `/ai` bilan yoqiladi, qayta bosish, `⏹ Intellektdan chiqish` tugmasi

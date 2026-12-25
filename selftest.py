@@ -366,50 +366,154 @@ async def test_contact_without_username():
 async def test_phone_text_lookup():
     fresh_db()
     ctx = FakeContext()
-    day = config.now_local().strftime("%Y-%m-%d")
+    fixed = datetime(2026, 12, 25, 14, 5, 0, tzinfo=config.TZ)
+    day = "2026-12-25"
+    lookups: dict[str, tuple[str, str]] = {}
 
-    # 1) Notanish raqam: kontaktga SAQLANMAYDI, telefon havolasi beriladi
-    msg = FakeMessage(text="+998 90 555 44 33")
-    await bot.on_phone_text(FakeUpdate(message=msg, user=FakeUser(uid=45)), ctx)
-    assert db.get_contacts_for_day(45, day) == []
-    assert msg.contacts_sent == []
-    assert len(msg.replies) == 1
-    text, kwargs = msg.replies[0]
-    assert "+998905554433" in text
-    assert "qo'shilmadi" in text and "username" in text.lower()
-    assert "Telegram ochilmagan" in text and "ro'yxatdan o'tilmagan" in text
-    buttons = kwargs["reply_markup"].inline_keyboard
-    urls = [b.url for row in buttons for b in row]
-    assert urls == ["https://t.me/+998905554433?profile"]
-    assert all(b.text == "👤 Lichkasini ochish" for row in buttons for b in row)
-    assert kwargs.get("parse_mode") == "HTML"
+    async def fake_lookup(phone):
+        return lookups.get(phone, ("", ""))
 
-    # 2) Ilgari kontakt kartasi orqali username'i topilgan raqam qayta yozilsa —
-    #    username ko'rsatiladi va saqlanmaydi
-    db.save_contact(
-        45, "+998907654321", "Oqila Karimova", "ali_uz", None,
-        111, "2026-12-24", "2026-12-24 10:00:00",
+    # 0) t.me/+raqam sahifasini o'qish: umumiy sahifa va profil sahifasi
+    generic_html = (
+        '<div class="tgme_page"><i class="tgme_icon_group"></i>'
+        '<div class="tgme_page_title">Chat with <strong>+998 90 123 45 67</strong></div>'
+        '<div class="tgme_page_action"><a class="tgme_action_button_new" '
+        'href="tg://resolve?phone=998901234567">Open Chat</a></div></div>'
     )
-    msg2 = FakeMessage(text="+998 90 765 43 21")
-    await bot.on_phone_text(FakeUpdate(message=msg2, user=FakeUser(uid=45)), ctx)
-    assert len(db.get_contacts_for_day(45, day)) == 0
-    text2, kwargs2 = msg2.replies[0]
-    assert "@ali_uz" in text2 and "+998907654321" in text2
-    urls2 = [b.url for row in kwargs2["reply_markup"].inline_keyboard for b in row]
-    assert urls2 == ["https://t.me/ali_uz"]
-    assert msg2.contacts_sent == []
+    assert bot.parse_tg_phone_page(generic_html) == ("", "")
+    user_html = (
+        '<div class="tgme_page"><div class="tgme_page_title">'
+        '<span dir="auto">Ali Valiyev</span></div>'
+        '<div class="tgme_page_extra">@ali_tg</div>'
+        '<div class="tgme_page_action"><a class="tgme_action_button_new" '
+        'href="tg://resolve?domain=ali_tg">View in Telegram</a></div></div>'
+    )
+    assert bot.parse_tg_phone_page(user_html) == ("Ali Valiyev", "ali_tg")
+    name_only_html = '<div class="tgme_page"><div class="tgme_page_title">Vali Karimov ✔</div></div>'
+    assert bot.parse_tg_phone_page(name_only_html) == ("Vali Karimov", "")
+    assert bot.parse_tg_phone_page("") == ("", "")
 
-    # 3) Boshqa foydalanuvchining saqlangan kontakti ko'rinmaydi
-    msg3 = FakeMessage(text="+998 90 765 43 21")
-    await bot.on_phone_text(FakeUpdate(message=msg3, user=FakeUser(uid=46)), ctx)
-    text3, _ = msg3.replies[0]
-    assert "@ali_uz" not in text3 and "aniqlanmadi" in text3
+    with patch(config, "now_local", lambda: fixed), \
+         patch(bot, "lookup_telegram_by_phone", fake_lookup):
+        # 1) Notanish raqam: hisobotga VAQTI BILAN SAQLANADI, tugma bitta
+        msg = FakeMessage(text="+998 90 555 44 33")
+        await bot.on_phone_text(FakeUpdate(message=msg, user=FakeUser(uid=45)), ctx)
+        assert msg.contacts_sent == []
+        rows = db.get_contacts_for_day(45, day)
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["phone"] == "+998905554433"
+        assert row["username"] is None
+        assert row["funny_name"] is None
+        assert row["original_name"] == ""
+        assert row["created_at"] == "2026-12-25 14:05:00"
+        text, kwargs = msg.replies[0]
+        assert "+998905554433" in text
+        assert "hisobotga" in text and "14:05" in text
+        assert "qo'shilmadi" not in text
+        assert "Telegram ochilmagan" in text and "ro'yxatdan o'tilmagan" in text
+        buttons = kwargs["reply_markup"].inline_keyboard
+        urls = [b.url for row_ in buttons for b in row_]
+        assert urls == ["https://t.me/+998905554433?profile"]
+        assert all(b.text == "👤 Lichkasini ochish" for row_ in buttons for b in row_)
+        assert kwargs.get("parse_mode") == "HTML"
+        # Chat hisobotida raqam sarlavha bo'lib, vaqti bilan chiqadi (Noma'lum emas)
+        rep = "\n".join(reports.build_report(rows, day))
+        assert "+998905554433" in rep and "14:05" in rep
+        assert "Noma'lum" not in rep and "Asl ismi" not in rep
+        # Faylda Nomi ustunida raqam turadi
+        assert reports.export_name(row) == "+998905554433"
 
-    # 4) To'liq bo'lmagan raqam
-    msg4 = FakeMessage(text="1234567")
-    await bot.on_phone_text(FakeUpdate(message=msg4, user=FakeUser(uid=45)), ctx)
-    assert "o'qib bo'lmadi" in msg4.replies[0][0]
-    assert db.get_contacts_for_day(45, day) == []
+        # 2) Ilgari kontakt kartasi orqali ma'lum bo'lgan raqam qayta yozilsa —
+        #    Telegram ismi va username qo'shiladi, hisobotga saqlanadi
+        db.save_contact(
+            45, "+998907654321", "Oqila Karimova", "ali_uz", None,
+            111, "2026-12-24", "2026-12-24 10:00:00",
+        )
+        msg2 = FakeMessage(text="+998 90 765 43 21")
+        await bot.on_phone_text(FakeUpdate(message=msg2, user=FakeUser(uid=45)), ctx)
+        rows2 = db.get_contacts_for_day(45, day)
+        assert len(rows2) == 2
+        row2 = [r for r in rows2 if r["phone"] == "+998907654321"][0]
+        assert row2["original_name"] == "Oqila Karimova"
+        assert row2["username"] == "ali_uz"
+        assert row2["funny_name"] is None
+        assert row2["created_at"] == "2026-12-25 14:05:00"
+        text2, kwargs2 = msg2.replies[0]
+        assert "Oqila Karimova" in text2 and "@ali_uz" in text2 and "+998907654321" in text2
+        assert "hisobotga" in text2
+        assert text2.index("Oqila Karimova") < text2.index("+998907654321")
+        urls2 = [b.url for row_ in kwargs2["reply_markup"].inline_keyboard for b in row_]
+        assert urls2 == ["https://t.me/ali_uz"]
+        assert msg2.contacts_sent == []
+        rep2 = "\n".join(reports.build_report(rows2, day))
+        assert "Oqila Karimova" in rep2 and "@ali_uz" in rep2 and "14:05" in rep2
+        assert reports.export_name(row2) == "Oqila Karimova"
+
+        # 3) Boshqa foydalanuvchining kontaktlari ko'rinmaydi, raqam esa saqlanadi
+        msg3 = FakeMessage(text="+998 90 765 43 21")
+        await bot.on_phone_text(FakeUpdate(message=msg3, user=FakeUser(uid=46)), ctx)
+        text3, _ = msg3.replies[0]
+        assert "@ali_uz" not in text3 and "aniqlanmadi" in text3
+        rows3 = db.get_contacts_for_day(46, day)
+        assert len(rows3) == 1 and rows3[0]["username"] is None
+        rep3 = "\n".join(reports.build_report(rows3, day))
+        assert "+998907654321" in rep3 and "ali_uz" not in rep3
+
+        # 4) t.me sahifasidan topilgan ism/username ham yoziladi
+        lookups["+998901112233"] = ("Ali Valiyev", "ali_tg")
+        msg5 = FakeMessage(text="+998 90 111 22 33")
+        await bot.on_phone_text(FakeUpdate(message=msg5, user=FakeUser(uid=47)), ctx)
+        row5 = db.get_contacts_for_day(47, day)[0]
+        assert row5["original_name"] == "Ali Valiyev"
+        assert row5["username"] == "ali_tg"
+        assert row5["funny_name"] is None
+        text5, kwargs5 = msg5.replies[0]
+        assert "Ali Valiyev" in text5 and "@ali_tg" in text5
+        assert text5.index("Ali Valiyev") < text5.index("+998901112233")
+        urls5 = [b.url for row_ in kwargs5["reply_markup"].inline_keyboard for b in row_]
+        assert urls5 == ["https://t.me/ali_tg"]
+        rep5 = "\n".join(reports.build_report([row5], day))
+        assert "Ali Valiyev" in rep5 and "@ali_tg" in rep5 and "14:05" in rep5
+        assert reports.export_name(row5) == "Ali Valiyev"
+
+        # 5) Xuddi shu raqam qayta yozilsa — bitta yozuv, vaqt o'zgarmaydi
+        fixed_later = datetime(2026, 12, 25, 15, 30, 0, tzinfo=config.TZ)
+        with patch(config, "now_local", lambda: fixed_later):
+            msg6 = FakeMessage(text="+998 90 111 22 33")
+            await bot.on_phone_text(FakeUpdate(message=msg6, user=FakeUser(uid=47)), ctx)
+        rows6 = db.get_contacts_for_day(47, day)
+        assert len(rows6) == 1 and rows6[0]["created_at"] == "2026-12-25 14:05:00"
+
+        # 5b) Avval kontakt kartasi (kulgili nom bilan), keyin shu raqam matn sifatida:
+        #     kulgili nom va contact_user_id saqlanadi, t.me'dan topilgan username qo'shiladi
+        db.save_contact(
+            48, "+998909998877", "Vali Karimov", None, "Tarvuzquloq", 555,
+            "2026-12-24", "2026-12-24 11:00:00",
+        )
+        lookups["+998909998877"] = ("Vali Karimov", "vali_tg")
+        msg7 = FakeMessage(text="+998 90 999 88 77")
+        await bot.on_phone_text(FakeUpdate(message=msg7, user=FakeUser(uid=48)), ctx)
+        row7 = db.get_contact_for_day(48, "+998909998877", day)
+        assert row7["funny_name"] == "Tarvuzquloq"
+        assert row7["username"] == "vali_tg"
+        assert row7["original_name"] == "Vali Karimov"
+        assert row7["contact_user_id"] == 555
+        text7, kwargs7 = msg7.replies[0]
+        assert "Vali Karimov" in text7 and "@vali_tg" in text7
+        assert "Tarvuzquloq" not in text7
+        urls7 = [b.url for row_ in kwargs7["reply_markup"].inline_keyboard for b in row_]
+        assert urls7 == ["https://t.me/vali_tg"]
+        rep7 = "\n".join(reports.build_report([row7], day))
+        assert "Tarvuzquloq" in rep7 and "Vali Karimov" not in rep7
+        assert "@vali_tg" in rep7 and "Lichkasi: yo'q" not in rep7
+        assert reports.export_name(row7) == "Vali Karimov (Tarvuzquloq)"
+
+        # 6) To'liq bo'lmagan raqam — saqlanmaydi
+        msg4 = FakeMessage(text="1234567")
+        await bot.on_phone_text(FakeUpdate(message=msg4, user=FakeUser(uid=45)), ctx)
+        assert "o'qib bo'lmadi" in msg4.replies[0][0]
+        assert len(db.get_contacts_for_day(45, day)) == 2
 
 
 async def test_resolve_username_vcard():
@@ -450,6 +554,14 @@ async def test_report_and_callbacks():
     assert reports.export_name({
         "original_name": "", "funny_name": None, "username": "ali_uz",
     }) == "@ali_uz"
+    assert reports.export_name({
+        "original_name": "", "funny_name": None, "username": None,
+        "phone": "+998901112233",
+    }) == "+998901112233"
+    assert reports.export_name({
+        "original_name": "Noma'lum", "funny_name": None, "username": "ali_tg",
+        "phone": "+998901112233",
+    }) == "@ali_tg"
 
     # Bir xil kunda ikki kontakt: biri kulgili nomli, biri username'li
     db.save_contact(

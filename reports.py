@@ -86,23 +86,32 @@ def _username(row: dict) -> str:
     return (row.get("username") or "").strip().lstrip("@")
 
 
+def _known_original(row: dict) -> str:
+    original = (row.get("original_name") or "").strip()
+    return "" if original in ("", "Noma'lum") else original
+
+
 def export_name(row: dict) -> str:
     """Fayl uchun ism: Telegram ismi (yoki username), qavs ichida kulgili nom.
 
     Misollar:
       • kulgili nom bor: "Vali Karimov (Tarvuzquloq)"
       • username bor:    "Ali Valiyev" (username alohida ustunda)
+      • faqat raqam:     "+998901234567" (ism ham, username ham noma'lum)
     """
-    original = (row.get("original_name") or "").strip()
+    original = _known_original(row)
     funny = (row.get("funny_name") or "").strip()
     username = _username(row)
+    phone = (row.get("phone") or "").strip()
     if funny:
-        if original and original != "Noma'lum" and original.lower() != funny.lower():
+        if original and original.lower() != funny.lower():
             return f"{original} ({funny})"
         return funny
-    if original and original != "Noma'lum":
+    if original:
         return original
-    return f"@{username}" if username else (original or "Noma'lum")
+    if username:
+        return f"@{username}"
+    return phone or "Noma'lum"
 
 
 def _table_rows(rows: list[dict]) -> list[list[str]]:
@@ -125,24 +134,34 @@ def _table_rows(rows: list[dict]) -> list[list[str]]:
 
 def _entry_block(index: int, row: dict) -> str:
     e = html.escape
-    name = display_name(row)
-    uname = _username(row)
-    phone = e((row.get("phone") or "—").strip())
-    time_txt = e(format_time(row.get("created_at") or ""))
+    original = _known_original(row)
     funny = (row.get("funny_name") or "").strip()
+    uname = _username(row)
+    phone_raw = (row.get("phone") or "—").strip()
+    phone = e(phone_raw)
+    time_txt = e(format_time(row.get("created_at") or ""))
 
     if funny:
         icon = funny_names.emoji_for(funny)
+        line2 = f"🔗 Lichkasi: @{e(uname)}" if uname else "🔗 Lichkasi: yo'q"
         return (
-            f"<b>{index}.</b> {icon} <b>{e(name)}</b> — 🕒 <b>{time_txt}</b>\n"
-            f"📞 <code>{phone}</code>\n"
-            f"🔗 Lichkasi: yo'q"
+            f"<b>{index}.</b> {icon} <b>{e(funny)}</b> — 🕒 <b>{time_txt}</b>\n"
+            f"📞 <code>{phone}</code>\n{line2}"
         )
-    return (
-        f"<b>{index}.</b> 👤 <b>{e(name)}</b> — 🕒 <b>{time_txt}</b>\n"
-        f"📞 <code>{phone}</code>\n"
-        f"🔗 Lichkasi: @{e(uname)}"
-    )
+    if original:
+        line2 = f"🔗 Lichkasi: @{e(uname)}" if uname else "🔗 Lichkasi: yo'q"
+        return (
+            f"<b>{index}.</b> 👤 <b>{e(original)}</b> — 🕒 <b>{time_txt}</b>\n"
+            f"📞 <code>{phone}</code>\n{line2}"
+        )
+    if uname:
+        # Ism noma'lum, lekin username bor — nick raqamdan oldin ko'rsatiladi
+        return (
+            f"<b>{index}.</b> 🔗 <b>@{e(uname)}</b> — 🕒 <b>{time_txt}</b>\n"
+            f"📞 <code>{phone}</code>"
+        )
+    # Na ism, na username — raqamning o'zi sarlavha bo'ladi
+    return f"<b>{index}.</b> 📞 <b>{phone}</b> — 🕒 <b>{time_txt}</b>"
 
 
 def split_chunks(header: str, blocks: list[str], footer: str,
@@ -209,9 +228,11 @@ def build_help(sleep_enabled: bool, sleep_start: str, sleep_end: str,
         "• 😄 Lichkasi topilmasa — kontaktni saqlab, chatda faqat kulgili nom bilan qaytarib "
         "beraman (lichkasini ochish uchun bitta tugma bilan).\n\n"
         "📞 <b>Telefon raqami yozish (matn):</b>\n"
-        "Shunchaki raqam yozsangiz — u <b>kontaktga saqlanmaydi</b>. Bot siz ilgari "
-        "kontakt kartasi orqali yuborgan raqamlar orasidan username'ni tekshiradi; "
-        "topilsa @username'ni, topilmasa bitta «👤 Lichkasini ochish» tugmasini beradi.\n"
+        "Raqam <b>vaqti bilan hisobotga qo'shiladi</b> (kontakt kartasi yuborilmaydi). "
+        "Telegram ismi yoki username'i ilgari saqlangan kontaktlardan yoki ochiq "
+        "Telegram sahifasidan aniqlansa — ular raqamdan oldin yozib qo'yiladi; "
+        "username bo'lmasa ham raqam hisobotda qoladi. Lichkasini ochish uchun "
+        "bitta «👤 Lichkasini ochish» tugmasi beriladi.\n"
         "ℹ️ <i>Agar bu nomer orqali Telegram'da ro'yxatdan o'tilmagan bo'lsa yoki hisob "
         "mavjud bo'lmasa, Telegram «Bu nomerga Telegram ochilmagan» deb ko'rsatadi.</i>\n\n"
         "📊 <b>Hisobot:</b>\n"
@@ -225,7 +246,7 @@ def build_help(sleep_enabled: bool, sleep_start: str, sleep_end: str,
         f"{ai_line}\n\n"
         f"{sleep_line}\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "💡 <i>Kontakt kartasi orqali yuborilgan kontaktlargina hisobotga qo'shiladi.</i>"
+        "💡 <i>Kontakt kartasi ham, matn ko'rinishidagi telefon raqami ham hisobotga qo'shiladi.</i>"
     )
 
 
