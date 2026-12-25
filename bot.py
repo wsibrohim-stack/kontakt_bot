@@ -19,6 +19,7 @@ import logging
 import os
 import re
 from io import BytesIO
+from types import SimpleNamespace
 
 from telegram import (
     BotCommand,
@@ -473,6 +474,114 @@ async def sleep_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         raise ApplicationHandlerStop
 
 
+# --------------------------------------------------------------------------
+# Faqat egasi (shaxsiy rejim): boshqa hisobdan kelgan kontakt/raqamni egasiga ulash
+# --------------------------------------------------------------------------
+
+class _RelayMessage:
+    """Boshqa hisobdan kelgan xabarni egasining chatiga javob qilib yuboradi."""
+
+    def __init__(self, bot, chat_id: int, text: str | None = None, contact=None):
+        self._bot = bot
+        self.chat_id = chat_id
+        self.text = text
+        self.contact = contact
+
+    async def reply_text(self, text, **kwargs):
+        return await self._bot.send_message(chat_id=self.chat_id, text=text, **kwargs)
+
+    async def reply_contact(self, **kwargs):
+        return await self._bot.send_contact(chat_id=self.chat_id, **kwargs)
+
+
+class _RelayUpdate:
+    """Egasi nomidan ishlaydigan soxta update: saqlash va hisobot egasiga tegishli bo'ladi."""
+
+    def __init__(self, owner_id: int, message: _RelayMessage):
+        self.effective_user = SimpleNamespace(
+            id=owner_id, first_name="Egasi", full_name="Egasi", username=None,
+        )
+        self.effective_message = message
+        self.message = message
+        self.effective_chat = SimpleNamespace(id=owner_id, type="private")
+
+
+async def _relay_to_owner(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                          owner_id: int) -> None:
+    """Boshqa hisobdan kelgan kontakt yoki telefon raqamini egasi nomidan qayta ishlaydi.
+
+    Natija (matn, «Lichkasini ochish» tugmasi va kontakt kartasi) egasining shaxsiy
+    chatiga yuboriladi, ma'lumot esa egasining hisobotiga saqlanadi. Manba chatga
+    hech narsa yozilmaydi.
+    """
+    source = update.effective_message
+    relay_message = _RelayMessage(
+        context.bot, owner_id,
+        text=source.text if source is not None else None,
+        contact=source.contact if source is not None else None,
+    )
+    relay_update = _RelayUpdate(owner_id, relay_message)
+    try:
+        if relay_message.contact is not None:
+            await on_contact(relay_update, context)
+        else:
+            await on_phone_text(relay_update, context)
+        log.info(
+            "Kontakt egasiga ulandi: manba user_id=%s",
+            getattr(update.effective_user, "id", "?"),
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Kontaktni egasiga ulash xatosi: %s", _short(exc))
+
+
+async def owner_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """group=-2: BOT_OWNER_ID yoqilgan bo'lsa, faqat egasiga to'liq kirish beradi.
+
+    Boshqa hisoblar:
+      • kontakt yoki telefon raqami yuborsa — u egasiga ulab yuboriladi;
+      • «/start» yuborsa — bu shaxsiy bot ekani aytiladi;
+      • boshqa barcha xabarlar va tugmalar e'tiborsiz qoldiriladi.
+    """
+    owner_id = config.BOT_OWNER_ID
+    if not owner_id:
+        return
+
+    query = update.callback_query
+    if query is not None:
+        if query.from_user and query.from_user.id == owner_id:
+            return
+        try:
+            await query.answer("🔒 Bu bot shaxsiy.", show_alert=True)
+        except TelegramError:
+            pass
+        raise ApplicationHandlerStop
+
+    user = update.effective_user
+    message = update.effective_message
+    if user is None or message is None:
+        raise ApplicationHandlerStop
+    if user.id == owner_id:
+        return
+
+    chat = getattr(message, "chat", None)
+    if chat is not None and getattr(chat, "type", "private") != "private":
+        raise ApplicationHandlerStop
+
+    if message.contact is not None or (message.text and is_phone_text(message.text)):
+        await _relay_to_owner(update, context, owner_id)
+        raise ApplicationHandlerStop
+
+    if (message.text or "").strip().startswith("/start"):
+        try:
+            await message.reply_text(
+                "🔒 Bu bot shaxsiy foydalanish uchun.",
+                link_preview_options=NO_PREVIEW,
+            )
+        except TelegramError:
+            pass
+    raise ApplicationHandlerStop
+
+
 def welcome_text(user) -> str:
     e = html.escape
     display = e(user.first_name) if getattr(user, "first_name", None) else "do'stim"
@@ -584,6 +693,10 @@ async def auth_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     # Buyruqlar, eski menyu tugmalari va boshqa turdagi xabarlar urinish hisoblanmaydi
     is_menu_text = text.startswith(("📊", "🧠", "❓", "⏹", "📂"))
     if not text or text.startswith("/") or is_menu_text:
+        log.info(
+            "Parol so'ralmoqda: user_id=%s | @%s",
+            user.id, getattr(user, "username", None) or "-",
+        )
         await message.reply_text(
             password_prompt_text(access), parse_mode=ParseMode.HTML,
             link_preview_options=NO_PREVIEW,
@@ -1401,16 +1514,17 @@ async def post_init(application: Application) -> None:
         log.warning("Buyruqlarni o'rnatib bo'lmadi: %s", _short(exc))
     try:
         me = await application.bot.get_me()
-        if password_gate_enabled():
-            pwd_info = (
-                f"yoqilgan (maks {config.BOT_MAX_ATTEMPTS} urinish, "
-                f"{config.BOT_SUPPORT_AFTER} xatodan keyin @{support_username()})"
-            )
-        else:
-            pwd_info = "o'chirilgan"
+        pwd_info = (
+            f"yoqilgan (maks {config.BOT_MAX_ATTEMPTS} urinish, "
+            f"{config.BOT_SUPPORT_AFTER} xatodan keyin @{support_username()})"
+        ) if password_gate_enabled() else "o'chirilgan"
+        owner_info = (
+            f"faqat egasi (ID {config.BOT_OWNER_ID})"
+            if config.BOT_OWNER_ID else "ochiq"
+        )
         log.info(
-            "Bot tayyor: @%s | AI: %s | parol: %s | uyqu rejimi: %s (%s–%s) | zaxira: %s",
-            me.username, "ulangan" if ai.enabled() else "yo'q", pwd_info,
+            "Bot tayyor: @%s | AI: %s | parol: %s | rejim: %s | uyqu rejimi: %s (%s–%s) | zaxira: %s",
+            me.username, "ulangan" if ai.enabled() else "yo'q", pwd_info, owner_info,
             "yoqilgan" if config.SLEEP_ENABLED else "o'chirilgan",
             config.SLEEP_START, config.SLEEP_END,
             "GitHub" if cloud.enabled() else "yo'q",
@@ -1426,8 +1540,9 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 def build_application() -> Application:
     app = Application.builder().token(config.BOT_TOKEN).post_init(post_init).build()
 
-    # Uyqu rejimi va parol himoyasi barcha handlerlardan oldin tekshiriladi
+    # Uyqu rejimi, shaxsiy rejim (faqat egasi) va parol himoyasi barcha handlerlardan oldin
     app.add_handler(TypeHandler(Update, sleep_gate), group=-2)
+    app.add_handler(TypeHandler(Update, owner_gate), group=-2)
     app.add_handler(TypeHandler(Update, auth_gate), group=-1)
 
     # Buyruqlar

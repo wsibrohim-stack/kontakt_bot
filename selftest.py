@@ -133,6 +133,7 @@ class FakeBot:
         self.chats = {111: SimpleNamespace(username="ali_uz")}
         self.sent_messages: list[dict] = []
         self.sent_documents: list[dict] = []
+        self.sent_contacts: list[dict] = []
 
     async def get_chat(self, uid):
         if uid in self.chats:
@@ -145,6 +146,10 @@ class FakeBot:
     async def send_message(self, **kwargs):
         self.sent_messages.append(kwargs)
         return SimpleNamespace(message_id=900, chat_id=kwargs.get("chat_id"))
+
+    async def send_contact(self, **kwargs):
+        self.sent_contacts.append(kwargs)
+        return SimpleNamespace(message_id=902, chat_id=kwargs.get("chat_id"))
 
     async def send_document(self, **kwargs):
         doc = kwargs.get("document")
@@ -1132,6 +1137,93 @@ async def test_auto_open_toggle():
         assert db.get_auto_open(63) is False and db.get_ai_mode(63) is False
 
 
+async def test_owner_relay():
+    fresh_db()
+    owner_id = 777000111
+    source_id = 5987232337
+    ctx = FakeContext()
+    fixed = datetime(2026, 12, 25, 14, 30, 0, tzinfo=config.TZ)
+    day = "2026-12-25"
+
+    async def blocked(upd):
+        try:
+            await bot.owner_gate(upd, ctx)
+            return False
+        except ApplicationHandlerStop:
+            return True
+
+    # 1) BOT_OWNER_ID bo'sh bo'lsa — rejim o'chirilgan, hamma uchun ochiq
+    with patch(config, "BOT_OWNER_ID", 0):
+        upd = FakeUpdate(message=FakeMessage(text="/hisobot"), user=FakeUser(uid=source_id))
+        assert await blocked(upd) is False
+
+    async def fake_lookup(phone):
+        return ("Azamov", "azamov_uz")
+
+    with patch(config, "BOT_OWNER_ID", owner_id), \
+         patch(config, "now_local", lambda: fixed), \
+         patch(bot, "lookup_telegram_by_phone", fake_lookup), \
+         patch(ai, "enabled", lambda: False):
+        # 2) Boshqa hisobdan telefon raqami -> egasining hisobiga saqlanadi,
+        #    javob va kontakt kartasi egasining chatiga boradi, manba chatga yo'q
+        src = FakeMessage(text="+998 91 538 74 11")
+        assert await blocked(FakeUpdate(message=src, user=FakeUser(uid=source_id))) is True
+        assert src.replies == [] and src.contacts_sent == []
+        assert db.get_contacts_for_day(source_id, day) == []
+        rows = db.get_contacts_for_day(owner_id, day)
+        assert len(rows) == 1 and rows[0]["phone"] == "+998915387411"
+        assert rows[0]["username"] == "azamov_uz" and rows[0]["original_name"] == "Azamov"
+        assert len(ctx.bot.sent_messages) == 1
+        sent = ctx.bot.sent_messages[0]
+        assert sent["chat_id"] == owner_id and "@azamov_uz" in sent["text"]
+        urls = [b.url for row_ in sent["reply_markup"].inline_keyboard for b in row_]
+        assert urls == ["https://t.me/azamov_uz"]
+        assert len(ctx.bot.sent_contacts) == 1
+        card = ctx.bot.sent_contacts[0]
+        assert card["chat_id"] == owner_id and card["phone_number"] == "+998915387411"
+        assert card["first_name"] == "Azamov"
+
+        # 2b) Egasi o'zi yozsa — to'xtatilmaydi
+        own = FakeUpdate(message=FakeMessage(text="/hisobot"), user=FakeUser(uid=owner_id))
+        assert await blocked(own) is False
+
+        # 2c) Boshqa hisobning buyruqlari e'tiborsiz; /start ga shaxsiy bot javobi
+        other = FakeMessage(text="/hisobot")
+        assert await blocked(FakeUpdate(message=other, user=FakeUser(uid=source_id))) is True
+        assert other.replies == []
+        start = FakeMessage(text="/start")
+        assert await blocked(FakeUpdate(message=start, user=FakeUser(uid=source_id))) is True
+        assert "shaxsiy" in start.replies[0][0]
+
+        # 3) Boshqa hisobdan kontakt kartasi -> egasiga, kulgili nom bilan saqlanadi
+        ctx.bot.sent_messages.clear()
+        ctx.bot.sent_contacts.clear()
+        contact = SimpleNamespace(
+            phone_number="+998 93 311 95 14", first_name="Bek", last_name="Azamov",
+            user_id=None, vcard=None,
+        )
+        src2 = FakeMessage(contact=contact)
+        assert await blocked(FakeUpdate(message=src2, user=FakeUser(uid=source_id))) is True
+        assert src2.replies == [] and src2.contacts_sent == []
+        row2 = db.get_contact_for_day(owner_id, "+998933119514", day)
+        assert row2 and row2["original_name"] == "Bek Azamov" and row2["funny_name"]
+        assert len(ctx.bot.sent_contacts) == 1
+        assert ctx.bot.sent_contacts[0]["chat_id"] == owner_id
+        assert ctx.bot.sent_contacts[0]["first_name"] == row2["funny_name"]
+        assert len(ctx.bot.sent_messages) == 1
+        assert ctx.bot.sent_messages[0]["chat_id"] == owner_id
+
+        # 4) Boshqa hisobning inline tugmasi -> alert va to'xtatiladi
+        q = FakeCallbackQuery("help", FakeMessage(), FakeUser(uid=source_id))
+        blocked_cb = FakeUpdate(message=None, user=FakeUser(uid=source_id), callback_query=q)
+        assert await blocked(blocked_cb) is True
+        assert q.answers and "shaxsiy" in q.answers[0][0]
+
+        # 5) Egasi uchun jami 2 ta kontakt (telefon + kontakt kartasi) saqlangan
+        assert len(db.get_contacts_for_day(owner_id, day)) == 2
+        assert db.get_contacts_for_day(source_id, day) == []
+
+
 def test_render_control():
     # 1) Sozlamalar bo'lmasa — Render boshqaruvi o'chirilgan, --resume ogohlantiradi
     with patch(config, "RENDER_API_KEY", ""), \
@@ -1274,6 +1366,7 @@ TESTS = [
     test_ai_mode,
     test_password_gate,
     test_auto_open_toggle,
+    test_owner_relay,
     test_render_control,
     test_cloud_helpers_disabled,
 ]

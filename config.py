@@ -80,6 +80,24 @@ BOT_MAX_ATTEMPTS = _int_env("BOT_MAX_ATTEMPTS", 10)
 BOT_SUPPORT_AFTER = _int_env("BOT_SUPPORT_AFTER", 3)
 BOT_SUPPORT_USERNAME = env("BOT_SUPPORT_USERNAME", "cs_legenda").lstrip("@") or "cs_legenda"
 
+
+def _opt_int_env(name: str) -> int:
+    raw = env(name)
+    if not raw:
+        return 0
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
+
+
+# --- Faqat egasi (shaxsiy rejim) ---
+# BOT_OWNER_ID — bot egasining Telegram user ID si. Bo'sh bo'lsa rejim o'chirilgan.
+# Yoqilganda boshqa hisoblardan kelgan kontakt/telefon raqami egasining shaxsiy
+# chatiga ulab yuboriladi va egasining hisobotiga saqlanadi; boshqa buyruqlar
+# (hisobot, AI, sozlamalar) faqat egasi uchun ishlaydi.
+BOT_OWNER_ID = _opt_int_env("BOT_OWNER_ID")
+
 # --- GitHub zaxira (ixtiyoriy, Render'da ma'lumot yo'qolmasligi uchun) ---
 GITHUB_BACKUP_TOKEN = env("GITHUB_BACKUP_TOKEN")
 GITHUB_BACKUP_REPO = env("GITHUB_BACKUP_REPO")

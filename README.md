@@ -49,6 +49,15 @@ parol himoyasi hamda uyqu rejimi mavjud.
   boshlab murojaat uchun `BOT_SUPPORT_USERNAME` (standart `@cs_legenda`) ko'rsatiladi,
   `BOT_MAX_ATTEMPTS` (standart 10) marta xato kiritilsa foydalanuvchi bloklanadi. Parol holati
   bulutli zaxira orqali saqlanadi.
+- **Faqat egasi (shaxsiy rejim)** — `BOT_OWNER_ID` (egasining Telegram user ID si) ko'rsatilsa:
+  - botning barcha imkoniyatlari (hisobot, fayllar, AI, sozlamalar, parol) faqat shu hisob uchun ishlaydi;
+  - boshqa hisoblardan (masalan, ishxonadagi umumiy hisobdan) kelgan kontakt yoki telefon raqami
+    egasining shaxsiy chatiga to'liq javob — «👤 Lichkasini ochish» tugmasi va «XABAR / QO'SHISH»
+    tugmali kontakt kartasi bilan — ulab yuboriladi hamda egasining hisobotiga saqlanadi;
+    manba chatga hech narsa yozilmaydi;
+  - boshqa hisoblarning buyruqlari va tugmalari e'tiborsiz qoldiriladi (ular `/start` qilsa,
+    «Bu bot shaxsiy foydalanish uchun» deb javob oladi);
+  - egasi avval botda `/start` bosib, parolni kiritgan bo'lishi kerak.
 - **Asosiy menyu**
   - `🧠 Intellekt` | `📊 Hisobot`
   - `📂 Lichkani avtomatik ochish` — yoqish/o'chirish tugmalari bilan menyu
@@ -96,6 +105,7 @@ parol himoyasi hamda uyqu rejimi mavjud.
 | `BOT_MAX_ATTEMPTS` | Nechta noto'g'ri paroldan keyin bloklash (standart `10`) |
 | `BOT_SUPPORT_AFTER` | Nechta xatodan boshlab murojaat manzili ko'rsatiladi (standart `3`) |
 | `BOT_SUPPORT_USERNAME` | Murojaat uchun Telegram username (standart `cs_legenda`) |
+| `BOT_OWNER_ID` | Egasi Telegram user ID si; bo'sh bo'lsa shaxsiy rejim o'chirilgan (ixtiyoriy) |
 | `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` | Asosiy AI provayder (Gemini, OpenAI, OpenRouter, Groq...) |
 | `AI_FALLBACK_API_KEY`, `AI_FALLBACK_BASE_URL`, `AI_FALLBACK_MODEL` | 2-provayder (ixtiyoriy) |
 | `AI_FALLBACK2_API_KEY`, `AI_FALLBACK2_BASE_URL`, `AI_FALLBACK2_MODEL` | 3-provayder (ixtiyoriy) |
