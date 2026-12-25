@@ -62,6 +62,24 @@ SLEEP_ENABLED = env("SLEEP_ENABLED", "1").lower() in ("1", "true", "yes", "ha", 
 SLEEP_START = env("SLEEP_START", "19:30")
 SLEEP_END = env("SLEEP_END", "08:30")
 
+# --- Parol himoyasi ---
+# BOT_PASSWORD bo'sh bo'lsa parol talab qilinmaydi.
+# Noto'g'ri parol BOT_MAX_ATTEMPTS marta kiritilsa foydalanuvchi bloklanadi.
+# BOT_SUPPORT_AFTER marta xato kiritilgandan boshlab murojaat manzili ko'rsatiladi.
+BOT_PASSWORD = env("BOT_PASSWORD")
+
+
+def _int_env(name: str, default: int) -> int:
+    try:
+        return max(1, int(env(name, str(default)) or default))
+    except ValueError:
+        return default
+
+
+BOT_MAX_ATTEMPTS = _int_env("BOT_MAX_ATTEMPTS", 10)
+BOT_SUPPORT_AFTER = _int_env("BOT_SUPPORT_AFTER", 3)
+BOT_SUPPORT_USERNAME = env("BOT_SUPPORT_USERNAME", "cs_legenda").lstrip("@") or "cs_legenda"
+
 # --- GitHub zaxira (ixtiyoriy, Render'da ma'lumot yo'qolmasligi uchun) ---
 GITHUB_BACKUP_TOKEN = env("GITHUB_BACKUP_TOKEN")
 GITHUB_BACKUP_REPO = env("GITHUB_BACKUP_REPO")

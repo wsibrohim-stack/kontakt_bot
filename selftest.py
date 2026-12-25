@@ -64,6 +64,7 @@ def fresh_db() -> None:
     with db._connect() as con:
         con.execute("DELETE FROM contacts")
         con.execute("DELETE FROM settings")
+        con.execute("DELETE FROM access")
 
 
 def make_rows(n: int, day: str = "2026-12-25") -> list[dict]:
@@ -321,8 +322,11 @@ async def test_contact_without_username():
     await bot.on_contact(FakeUpdate(message=msg, user=FakeUser(uid=43)), ctx)
 
     assert len(msg.replies) == 1
-    text, _ = msg.replies[0]
+    text, kwargs = msg.replies[0]
     assert "kulgili nom" in text and "username topilmadi" in text
+    urls = [b.url for row in kwargs["reply_markup"].inline_keyboard for b in row]
+    assert "https://t.me/+998902223344?profile" in urls
+    assert "https://t.me/+998902223344" in urls
     assert len(msg.contacts_sent) == 1
     card = msg.contacts_sent[0]
     assert card["phone_number"] == "+998902223344"
@@ -345,18 +349,55 @@ async def test_contact_without_username():
     assert msg2.contacts_sent[0]["first_name"] == row["funny_name"]
 
 
-async def test_phone_text_contact():
+async def test_phone_text_lookup():
     fresh_db()
-    msg = FakeMessage(text="+998 90 555 44 33")
-    await bot.on_phone_text(FakeUpdate(message=msg, user=FakeUser(uid=45)), FakeContext())
+    ctx = FakeContext()
     day = config.now_local().strftime("%Y-%m-%d")
-    rows = db.get_contacts_for_day(45, day)
-    assert len(rows) == 1
-    assert rows[0]["phone"] == "+998905554433"
-    assert rows[0]["original_name"] == "Noma'lum"
-    assert rows[0]["funny_name"]
-    assert len(msg.contacts_sent) == 1
-    assert msg.contacts_sent[0]["first_name"] == rows[0]["funny_name"]
+
+    # 1) Notanish raqam: kontaktga SAQLANMAYDI, telefon havolasi beriladi
+    msg = FakeMessage(text="+998 90 555 44 33")
+    await bot.on_phone_text(FakeUpdate(message=msg, user=FakeUser(uid=45)), ctx)
+    assert db.get_contacts_for_day(45, day) == []
+    assert msg.contacts_sent == []
+    assert len(msg.replies) == 1
+    text, kwargs = msg.replies[0]
+    assert "+998905554433" in text
+    assert "qo'shilmadi" in text and "username" in text.lower()
+    buttons = kwargs["reply_markup"].inline_keyboard
+    urls = [b.url for row in buttons for b in row]
+    assert urls == [
+        "https://t.me/+998905554433?profile",
+        "https://t.me/+998905554433",
+    ]
+    assert kwargs.get("parse_mode") == "HTML"
+
+    # 2) Ilgari kontakt kartasi orqali username'i topilgan raqam qayta yozilsa —
+    #    username ko'rsatiladi va saqlanmaydi
+    db.save_contact(
+        45, "+998907654321", "Oqila Karimova", "ali_uz", None,
+        111, "2026-12-24", "2026-12-24 10:00:00",
+    )
+    msg2 = FakeMessage(text="+998 90 765 43 21")
+    await bot.on_phone_text(FakeUpdate(message=msg2, user=FakeUser(uid=45)), ctx)
+    assert len(db.get_contacts_for_day(45, day)) == 0
+    text2, kwargs2 = msg2.replies[0]
+    assert "@ali_uz" in text2 and "+998907654321" in text2
+    urls2 = [b.url for row in kwargs2["reply_markup"].inline_keyboard for b in row]
+    assert urls2[0] == "https://t.me/ali_uz"
+    assert "https://t.me/+998907654321?profile" in urls2
+    assert msg2.contacts_sent == []
+
+    # 3) Boshqa foydalanuvchining saqlangan kontakti ko'rinmaydi
+    msg3 = FakeMessage(text="+998 90 765 43 21")
+    await bot.on_phone_text(FakeUpdate(message=msg3, user=FakeUser(uid=46)), ctx)
+    text3, _ = msg3.replies[0]
+    assert "@ali_uz" not in text3 and "aniqlanmadi" in text3
+
+    # 4) To'liq bo'lmagan raqam
+    msg4 = FakeMessage(text="1234567")
+    await bot.on_phone_text(FakeUpdate(message=msg4, user=FakeUser(uid=45)), ctx)
+    assert "o'qib bo'lmadi" in msg4.replies[0][0]
+    assert db.get_contacts_for_day(45, day) == []
 
 
 async def test_resolve_username_vcard():
@@ -653,6 +694,120 @@ async def test_ai_mode():
         assert rows[1]["funny_name"] and rows[1]["funny_name"] != "Tarvuzjon"
 
 
+async def test_password_gate():
+    fresh_db()
+    ctx = FakeContext()
+    uid = 77
+
+    async def gate(msg, user_id=None, q=None):
+        user = FakeUser(uid=user_id or uid)
+        upd = FakeUpdate(message=msg, user=user, callback_query=q)
+        try:
+            await bot.auth_gate(upd, ctx)
+            return False
+        except ApplicationHandlerStop:
+            return True
+
+    with patch(config, "BOT_PASSWORD", "Zilola_917"), \
+         patch(config, "BOT_MAX_ATTEMPTS", 10), \
+         patch(config, "BOT_SUPPORT_AFTER", 3), \
+         patch(config, "BOT_SUPPORT_USERNAME", "cs_legenda"):
+
+        # 1) /start — parol so'raladi, urinish hisoblanmaydi
+        m = FakeMessage(text="/start")
+        assert await gate(m) is True
+        assert "parolni kiriting" in m.replies[-1][0]
+        assert db.get_access(uid)["failed_attempts"] == 0
+
+        # 2) 1- va 2-noto'g'ri urinishlarda @cs_legenda hali ko'rinmaydi
+        m1 = FakeMessage(text="notogri1")
+        assert await gate(m1) is True
+        t1 = m1.replies[-1][0]
+        assert "Parol noto'g'ri" in t1 and "9 ta" in t1 and "@cs_legenda" not in t1
+        assert db.get_access(uid)["failed_attempts"] == 1
+
+        m2 = FakeMessage(text="zilola_917")  # katta-kichik harf farq qiladi
+        assert await gate(m2) is True
+        t2 = m2.replies[-1][0]
+        assert "noto'g'ri" in t2 and "8 ta" in t2 and "@cs_legenda" not in t2
+
+        # 3) 3-noto'g'ri urinishdan boshlab @cs_legenda ko'rsatiladi
+        m3 = FakeMessage(text="yana-xato")
+        assert await gate(m3) is True
+        t3, kw3 = m3.replies[-1]
+        assert "noto'g'ri" in t3 and "7 ta" in t3
+        assert "@cs_legenda" in t3 and "Murojaat" in t3
+        assert kw3["reply_markup"].inline_keyboard[0][0].url == "https://t.me/cs_legenda"
+
+        # 4) 4–9-urinishlar: xabar davom etadi, hali bloklanmagan
+        for n in range(4, 10):
+            mw = FakeMessage(text=f"xato-{n}")
+            assert await gate(mw) is True
+            tw = mw.replies[-1][0]
+            assert "noto'g'ri" in tw and f"{10 - n} ta" in tw and "@cs_legenda" in tw
+            assert db.get_access(uid)["blocked"] is False
+
+        # 5) 10-noto'g'ri urinish — bloklanadi
+        m10 = FakeMessage(text="xato-10")
+        assert await gate(m10) is True
+        t10, kw10 = m10.replies[-1]
+        assert "bloklandi" in t10 and "10 marta" in t10 and "@cs_legenda" in t10
+        acc = db.get_access(uid)
+        assert acc == {"authenticated": False, "failed_attempts": 10, "blocked": True}
+        assert kw10["reply_markup"].inline_keyboard[0][0].url == "https://t.me/cs_legenda"
+
+        # 6) Bloklangan foydalanuvchi to'g'ri parol yozsa ham kira olmaydi
+        mb = FakeMessage(text="Zilola_917")
+        assert await gate(mb) is True
+        assert "bloklangansiz" in mb.replies[-1][0] and "@cs_legenda" in mb.replies[-1][0]
+        assert db.get_access(uid)["authenticated"] is False
+
+        # 7) Eski menyu tugmasi urinish sifatida hisoblanmaydi
+        m_menu = FakeMessage(text="📊 Hisobot")
+        assert await gate(m_menu, user_id=78) is True
+        assert "parolni kiriting" in m_menu.replies[-1][0]
+        assert db.get_access(78)["failed_attempts"] == 0
+
+        # 8) Parol kiritilmaguncha inline tugmalar ham ishlamaydi
+        q = FakeCallbackQuery("help", FakeMessage(), FakeUser(uid=78))
+        assert await gate(FakeMessage(), user_id=78, q=q) is True
+        assert q.answers == [("🔐 Avval parolni kiriting.", True)]
+
+        # 9) To'g'ri parol (chekkadagi bo'shliqlar bilan) — kirish ochiladi
+        m_ok = FakeMessage(text="  Zilola_917  ")
+        assert await gate(m_ok, user_id=78) is True
+        t_ok, kw_ok = m_ok.replies[-1]
+        assert "Parol to'g'ri" in t_ok and "Salom" in t_ok
+        assert kw_ok["reply_markup"].keyboard[0][0].text == "🧠 Intellekt"
+        assert db.get_access(78) == {
+            "authenticated": True, "failed_attempts": 0, "blocked": False,
+        }
+
+        # 10) Autentifikatsiyadan keyin xabarlar va tugmalar o'tkazib yuboriladi
+        m_after = FakeMessage(text="📊 Hisobot")
+        assert await gate(m_after, user_id=78) is False
+        assert m_after.replies == []
+        q2 = FakeCallbackQuery("help", FakeMessage(), FakeUser(uid=78))
+        assert await gate(FakeMessage(), user_id=78, q=q2) is False
+        assert q2.answers == []
+
+        # 11) Holat bulutli zaxira eksport/importida saqlanadi
+        data = db.export_all()
+        assert data["version"] == 2
+        by_uid = {a["user_id"]: a for a in data["access"]}
+        assert by_uid[78]["authenticated"] == 1 and by_uid[77]["blocked"] == 1
+        fresh_db()
+        db.import_all(data)
+        assert db.get_access(78)["authenticated"] is True
+        assert db.get_access(77)["blocked"] is True
+
+    # 12) BOT_PASSWORD bo'sh bo'lsa parol talab qilinmaydi
+    with patch(config, "BOT_PASSWORD", ""):
+        m_free = FakeMessage(text="salom")
+        assert await gate(m_free, user_id=79) is False
+        assert m_free.replies == []
+
+
 def test_cloud_helpers_disabled():
     assert config.backup_enabled() is False
     assert ai.enabled() in (True, False)  # .env bo'lsa ham xato bermaydi
@@ -667,11 +822,12 @@ TESTS = [
     test_split_text,
     test_contact_with_username,
     test_contact_without_username,
-    test_phone_text_contact,
+    test_phone_text_lookup,
     test_resolve_username_vcard,
     test_report_and_callbacks,
     test_report_chunking_and_exports,
     test_ai_mode,
+    test_password_gate,
     test_cloud_helpers_disabled,
 ]
 

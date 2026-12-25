@@ -13,6 +13,7 @@ Vazifalari:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import html
 import logging
 import os
@@ -192,6 +193,28 @@ async def resolve_username(bot, contact) -> str:
     return username
 
 
+def phone_links(phone: str) -> tuple[str | None, str | None]:
+    """Raqam bo'yicha Telegram havolalari: (lichka/profil, chat)."""
+    digits = re.sub(r"\D", "", phone or "")
+    if len(digits) < 10:
+        return None, None
+    return f"https://t.me/+{digits}?profile", f"https://t.me/+{digits}"
+
+
+def phone_buttons(phone: str, username: str | None = None) -> InlineKeyboardMarkup | None:
+    """Raqam uchun inline tugmalar: username bo'lsa t.me/username, bo'lmasa t.me/+raqam."""
+    rows: list[list[InlineKeyboardButton]] = []
+    if username:
+        rows.append([InlineKeyboardButton(
+            "👤 Lichkasini ochish", url=f"https://t.me/{username}")])
+    profile_url, chat_url = phone_links(phone)
+    if profile_url:
+        label = "📞 Telefon orqali ochish" if username else "👤 Lichkasini ochish"
+        rows.append([InlineKeyboardButton(label, url=profile_url)])
+        rows.append([InlineKeyboardButton("💬 Chatga yozish", url=chat_url)])
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
 class PhoneTextFilter(filters.MessageFilter):
     """Faqat telefon raqamidan iborat matn xabarlarini o'tkazadi."""
 
@@ -292,6 +315,166 @@ async def sleep_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         raise ApplicationHandlerStop
 
 
+def welcome_text(user) -> str:
+    e = html.escape
+    display = e(user.first_name) if getattr(user, "first_name", None) else "do'stim"
+    return (
+        f"👋 <b>Salom, {display}!</b>\n\n"
+        "Men — kontakt yordamchisiman. Menga kontakt yuboring yoki telefon raqamini yozing:\n"
+        "• 📇 <b>Kontakt kartasi</b> (skrepka → Kontakt): lichkasi (username) bo'lsa — "
+        "topib, ko'rsatib beraman; bo'lmasa — saqlab, <b>kulgili nom</b> bilan qaytaraman.\n"
+        "• 📞 <b>Telefon raqami</b> (matn): kontaktga qo'shmayman — lichkasini ochish "
+        "havolasini beraman.\n\n"
+        "📊 <b>Hisobot</b> — bugungi saqlangan kontaktlar ro'yxati (nomi va vaqti bilan)\n"
+        "🧠 <b>Intellekt</b> — sun'iy intellekt bilan suhbat\n"
+        "❓ <b>Yordam</b> — batafsil qo'llanma"
+    )
+
+
+# --------------------------------------------------------------------------
+# Parol himoyasi
+# --------------------------------------------------------------------------
+
+def password_gate_enabled() -> bool:
+    return bool(config.BOT_PASSWORD)
+
+
+def support_username() -> str:
+    return config.BOT_SUPPORT_USERNAME or "cs_legenda"
+
+
+def support_keyboard() -> InlineKeyboardMarkup:
+    username = support_username()
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton(f"📩 @{username} ga yozish", url=f"https://t.me/{username}")]]
+    )
+
+
+def support_notice_html() -> str:
+    username = html.escape(support_username())
+    return (
+        "📞 <b>Murojaat uchun:</b> "
+        f"<a href=\"https://t.me/{username}\">@{username}</a> ga yozing."
+    )
+
+
+def password_prompt_text(access: dict | None = None) -> str:
+    access = access or {}
+    text = (
+        "🔐 <b>Botdan foydalanish uchun parolni kiriting.</b>\n\n"
+        "Parolni oddiy xabar qilib yuboring."
+    )
+    attempts = int(access.get("failed_attempts") or 0)
+    if attempts:
+        remaining = max(0, config.BOT_MAX_ATTEMPTS - attempts)
+        text += f"\n\n⚠️ Qolgan urinishlar: <b>{remaining} ta</b>"
+    return text
+
+
+async def auth_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """group=-1: parol kiritmagan foydalanuvchilarni to'xtatadi.
+
+    Parol to'g'ri bo'lsa — foydalanuvchi "authenticated" bo'ladi va keyingi
+    xabarlari odatdagidek qayta ishlanadi. Noto'g'ri parol BOT_MAX_ATTEMPTS
+    marta kiritilsa — foydalanuvchi bloklanadi. BOT_SUPPORT_AFTER marta xatodan
+    boshlab murojaat uchun @username ko'rsatiladi.
+    """
+    if not password_gate_enabled():
+        return
+
+    query = update.callback_query
+    if query is not None:
+        access = db.get_access(query.from_user.id) if query.from_user else None
+        if access and access["authenticated"] and not access["blocked"]:
+            return
+        if access and access["blocked"]:
+            alert = f"🚫 Siz bloklangansiz. Murojaat: @{support_username()}"
+        else:
+            alert = "🔐 Avval parolni kiriting."
+        try:
+            await query.answer(alert, show_alert=True)
+        except TelegramError:
+            pass
+        raise ApplicationHandlerStop
+
+    message = update.effective_message
+    user = update.effective_user
+    if message is None or user is None:
+        raise ApplicationHandlerStop
+
+    chat = getattr(message, "chat", None)
+    if chat is not None and getattr(chat, "type", "private") != "private":
+        raise ApplicationHandlerStop
+
+    access = db.get_access(user.id)
+    if access["authenticated"] and not access["blocked"]:
+        return
+
+    if access["blocked"]:
+        await message.reply_text(
+            f"🚫 <b>Siz bloklangansiz.</b>\n\nParol {config.BOT_MAX_ATTEMPTS} marta "
+            "noto'g'ri kiritilgan.\n\n" + support_notice_html(),
+            parse_mode=ParseMode.HTML, reply_markup=support_keyboard(),
+            link_preview_options=NO_PREVIEW,
+        )
+        raise ApplicationHandlerStop
+
+    text = (message.text or "").strip()
+
+    # Buyruqlar, eski menyu tugmalari va boshqa turdagi xabarlar urinish hisoblanmaydi
+    is_menu_text = text.startswith(("📊", "🧠", "❓", "⏹"))
+    if not text or text.startswith("/") or is_menu_text:
+        await message.reply_text(
+            password_prompt_text(access), parse_mode=ParseMode.HTML,
+            link_preview_options=NO_PREVIEW,
+        )
+        raise ApplicationHandlerStop
+
+    # Parolni tekshirish
+    given = text.encode("utf-8")
+    expected = config.BOT_PASSWORD.encode("utf-8")
+    if hmac.compare_digest(given, expected):
+        db.mark_authenticated(user.id)
+        BACKUP.request_sync()
+        await message.reply_text(
+            "✅ <b>Parol to'g'ri!</b>\n\n" + welcome_text(user),
+            parse_mode=ParseMode.HTML, reply_markup=main_keyboard(),
+            link_preview_options=NO_PREVIEW,
+        )
+        raise ApplicationHandlerStop
+
+    access = db.record_password_failure(user.id, config.BOT_MAX_ATTEMPTS)
+    BACKUP.request_sync()
+    attempts = access["failed_attempts"]
+    max_attempts = config.BOT_MAX_ATTEMPTS
+    remaining = max(0, max_attempts - attempts)
+    notice = attempts >= config.BOT_SUPPORT_AFTER
+
+    if access["blocked"]:
+        reply = (
+            f"🚫 <b>Parol {max_attempts} marta noto'g'ri kiritildi.</b>\n\n"
+            "Kirish bloklandi.\n\n" + support_notice_html()
+        )
+    elif notice:
+        reply = (
+            "❌ <b>Parol noto'g'ri!</b>\n\n"
+            + support_notice_html() + "\n\n"
+            f"⚠️ Qolgan urinishlar: <b>{remaining} ta</b>"
+        )
+    else:
+        reply = (
+            "❌ <b>Parol noto'g'ri!</b>\n\n"
+            f"🔁 Yana urinib ko'ring. Qolgan urinishlar: <b>{remaining} ta</b>"
+        )
+
+    await message.reply_text(
+        reply, parse_mode=ParseMode.HTML,
+        reply_markup=support_keyboard() if notice else None,
+        link_preview_options=NO_PREVIEW,
+    )
+    raise ApplicationHandlerStop
+
+
 # --------------------------------------------------------------------------
 # Kontaktni qayta ishlash
 # --------------------------------------------------------------------------
@@ -375,12 +558,15 @@ async def process_contact(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
         head
         + f"👤 Asl ismi: <b>{e(original_name)}</b>\n"
         + f"📞 Telefon: <code>{e(phone)}</code>\n"
-        + "🔗 Lichkasi: <i>yo'q (username topilmadi)</i>\n\n"
+        + "🔗 Lichkasi: <i>username topilmadi</i>\n\n"
         + "😄 Saqlab qo'ydim va kulgili nom berdim:\n"
-        + f"{icon} <b>{e(funny or '')}</b>"
+        + f"{icon} <b>{e(funny or '')}</b>\n\n"
+        + "👆 <i>Lichkasini telefon raqami orqali ochish uchun tugmadan foydalaning "
+        + "(raqam egasining maxfiylik sozlamalariga bog'liq).</i>"
     )
     await message.reply_text(
-        text, parse_mode=ParseMode.HTML, link_preview_options=NO_PREVIEW,
+        text, parse_mode=ParseMode.HTML, reply_markup=phone_buttons(phone),
+        link_preview_options=NO_PREVIEW,
     )
     try:
         await message.reply_contact(phone_number=phone, first_name=funny)
@@ -408,13 +594,60 @@ async def on_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    text = update.effective_message.text or ""
-    await process_contact(
-        update, context,
-        phone=normalize_phone(text),
-        original_name="Noma'lum",
-        username=None,
-        contact_user_id=None,
+    """Matn ko'rinishidagi telefon raqami: kontaktga SAQLAMAYDI.
+
+    Avval shu foydalanuvchi ilgari kontakt kartasi orqali yuborgan raqamlar orasidan
+    username qidiriladi. Topilsa — @username va lichkasi havolasi beriladi.
+    Topilmasa — Telegram'ning telefon raqami havolasi (t.me/+raqam) orqali
+    lichkasini ochish tugmalari yuboriladi.
+    """
+    user = update.effective_user
+    message = update.effective_message
+    phone = normalize_phone(message.text or "")
+    profile_url, _chat_url = phone_links(phone)
+    e = html.escape
+
+    if not profile_url:
+        await message.reply_text(
+            "⚠️ Telefon raqamini o'qib bo'lmadi. Iltimos, raqamni to'liq "
+            "(masalan, <code>+998 90 123 45 67</code>) ko'rinishida yozing.",
+            parse_mode=ParseMode.HTML, link_preview_options=NO_PREVIEW,
+        )
+        return
+
+    username = db.get_username_for_phone(user.id, phone)
+    head = "🔎 <b>Telefon raqami tekshirildi</b>\n\n"
+    phone_line = f"📞 Raqam: <code>{e(phone)}</code>\n"
+
+    if username:
+        text = (
+            head
+            + phone_line
+            + f"🔗 Lichkasi (username): <b>@{e(username)}</b>\n\n"
+            + "👆 Lichkasini ochish uchun quyidagi tugmani bosing.\n"
+            + "💾 <i>Bu raqam kontaktlar ro'yxatiga qo'shilmadi.</i>"
+        )
+        kb = phone_buttons(phone, username)
+        await message.reply_text(
+            text, parse_mode=ParseMode.HTML, reply_markup=kb,
+            link_preview_options=NO_PREVIEW,
+        )
+        return
+
+    text = (
+        head
+        + phone_line
+        + "🔗 Username: <i>aniqlanmadi</i>\n\n"
+        + "👆 Quyidagi tugmalar orqali lichkasini oching yoki chatga yozing.\n"
+        + "<i>Havola raqam egasining Telegram maxfiylik sozlamalariga ruxsat bersa ishlaydi.</i>\n\n"
+        + "ℹ️ <b>Eslatma:</b> bot orqali telefon raqamidan username'ni avtomatik "
+        + "aniqlab bo'lmaydi. Agar shu raqam ilgari <b>kontakt kartasi</b> sifatida "
+        + "yuborilgan bo'lsa va username topilgan bo'lsa — u yuqorida ko'rsatiladi.\n"
+        + "💾 <i>Bu raqam kontaktlar ro'yxatiga qo'shilmadi.</i>"
+    )
+    await message.reply_text(
+        text, parse_mode=ParseMode.HTML, reply_markup=phone_buttons(phone),
+        link_preview_options=NO_PREVIEW,
     )
 
 
@@ -429,19 +662,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     AI_HISTORY.pop(user.id, None)
     BACKUP.request_sync()
 
-    e = html.escape
-    display = e(user.first_name) if user.first_name else "do'stim"
-    text = (
-        f"👋 <b>Salom, {display}!</b>\n\n"
-        "Men — kontakt yordamchisiman. Menga kontakt (yoki telefon raqam) yuboring:\n"
-        "• 🔗 <b>Lichkasi</b> (username) bo'lsa — topib, ko'rsatib beraman;\n"
-        "• 😄 Lichkasi bo'lmasa — saqlab qo'yaman va <b>kulgili nom</b> bilan qaytarib beraman.\n\n"
-        "📊 <b>Hisobot</b> — bugungi barcha kontaktlar ro'yxati (nomi va vaqti bilan)\n"
-        "🧠 <b>Intellekt</b> — sun'iy intellekt bilan suhbat\n"
-        "❓ <b>Yordam</b> — batafsil qo'llanma"
-    )
     await message.reply_text(
-        text, parse_mode=ParseMode.HTML, reply_markup=main_keyboard(),
+        welcome_text(user), parse_mode=ParseMode.HTML, reply_markup=main_keyboard(),
         link_preview_options=NO_PREVIEW,
     )
 
@@ -461,8 +683,10 @@ async def send_report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not rows:
         await message.reply_text(
             "📭 <b>Bugun hali kontakt saqlanmagan.</b>\n\n"
-            "📇 Menga kontakt (yoki telefon raqam) yuboring — lichkasini topib beraman, "
-            "lichkasi bo'lmasa kulgili nom bilan saqlab qo'yaman.",
+            "📇 Menga <b>kontakt kartasi</b> yuboring — lichkasini topib beraman, "
+            "lichkasi bo'lmasa kulgili nom bilan saqlab qo'yaman.\n"
+            "📞 <i>Matn ko'rinishidagi telefon raqami kontaktga saqlanmaydi — u orqali "
+            "faqat lichkasini ochish havolasi beriladi.</i>",
             parse_mode=ParseMode.HTML, reply_markup=main_keyboard(),
             link_preview_options=NO_PREVIEW,
         )
@@ -771,10 +995,13 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     # 4) Oddiy javob
     await message.reply_text(
-        "📇 Menga kontakt (yoki telefon raqam) yuboring — lichkasini topib beraman, "
-        "lichkasi bo'lmasa kulgili nom bilan saqlab qo'yaman.\n\n"
+        "📇 Menga <b>kontakt kartasi</b> yuboring — lichkasini topib beraman, "
+        "lichkasi bo'lmasa kulgili nom bilan saqlab qo'yaman.\n"
+        "📞 <i>Matn ko'rinishidagi telefon raqami kontaktga saqlanmaydi — u orqali "
+        "faqat lichkasini ochish havolasi beriladi.</i>\n\n"
         "Yoki quyidagi tugmalardan foydalaning: 📊 Hisobot • 🧠 Intellekt • ❓ Yordam",
-        reply_markup=main_keyboard(),
+        parse_mode=ParseMode.HTML, reply_markup=main_keyboard(),
+        link_preview_options=NO_PREVIEW,
     )
 
 
@@ -856,9 +1083,16 @@ async def post_init(application: Application) -> None:
         log.warning("Buyruqlarni o'rnatib bo'lmadi: %s", _short(exc))
     try:
         me = await application.bot.get_me()
+        if password_gate_enabled():
+            pwd_info = (
+                f"yoqilgan (maks {config.BOT_MAX_ATTEMPTS} urinish, "
+                f"{config.BOT_SUPPORT_AFTER} xatodan keyin @{support_username()})"
+            )
+        else:
+            pwd_info = "o'chirilgan"
         log.info(
-            "Bot tayyor: @%s | AI: %s | uyqu rejimi: %s (%s–%s) | zaxira: %s",
-            me.username, "ulangan" if ai.enabled() else "yo'q",
+            "Bot tayyor: @%s | AI: %s | parol: %s | uyqu rejimi: %s (%s–%s) | zaxira: %s",
+            me.username, "ulangan" if ai.enabled() else "yo'q", pwd_info,
             "yoqilgan" if config.SLEEP_ENABLED else "o'chirilgan",
             config.SLEEP_START, config.SLEEP_END,
             "GitHub" if cloud.enabled() else "yo'q",
@@ -874,8 +1108,9 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 def build_application() -> Application:
     app = Application.builder().token(config.BOT_TOKEN).post_init(post_init).build()
 
-    # Uyqu rejimi barcha handlerlardan oldin tekshiriladi
-    app.add_handler(TypeHandler(Update, sleep_gate), group=-1)
+    # Uyqu rejimi va parol himoyasi barcha handlerlardan oldin tekshiriladi
+    app.add_handler(TypeHandler(Update, sleep_gate), group=-2)
+    app.add_handler(TypeHandler(Update, auth_gate), group=-1)
 
     # Buyruqlar
     app.add_handler(CommandHandler("start", cmd_start))

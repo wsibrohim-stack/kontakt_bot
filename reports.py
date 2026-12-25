@@ -190,11 +190,18 @@ def build_help(sleep_enabled: bool, sleep_start: str, sleep_end: str,
     return (
         "❓ <b>YORDAM — KONTAKT BOT</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        "📇 <b>Kontakt yuborish:</b>\n"
-        "Menga kontakt (yoki telefon raqam) yuboring:\n"
-        "• 🔗 Lichkasi (username) bo'lsa — topib, ko'rsatib beraman;\n"
-        "• 😄 Lichkasi bo'lmasa — kontaktni saqlab qo'yaman va kulgili nom bilan "
-        "qaytarib beraman.\n\n"
+        "📇 <b>Kontakt kartasi yuborish:</b>\n"
+        "📎 (skrepka) → Kontakt → kerakli odamni tanlang:\n"
+        "• 🔗 Lichkasi (username) topilsa — @username va lichkasini ochish havolasini beraman;\n"
+        "• 😄 Lichkasi topilmasa — kontaktni saqlab, kulgili nom bilan qaytarib beraman "
+        "(lichkasini telefon orqali ochish tugmasi bilan).\n\n"
+        "📞 <b>Telefon raqami yozish (matn):</b>\n"
+        "Shunchaki raqam yozsangiz — u <b>kontaktga saqlanmaydi</b>. Bot siz ilgari "
+        "kontakt kartasi orqali yuborgan raqamlar orasidan username'ni tekshiradi; "
+        "topilsa @username'ni, topilmasa lichkasini ochish uchun "
+        "<code>t.me/+raqam</code> havolasini beradi.\n"
+        "ℹ️ <i>Telegram Bot API telefon raqamidan username'ni to'g'ridan-to'g'ri "
+        "aniqlab bera olmaydi — havola raqam egasining maxfiylik sozlamalariga bog'liq.</i>\n\n"
         "📊 <b>Hisobot:</b>\n"
         "«📊 Hisobot» tugmasini bosing — bugun saqlangan barcha kontaktlar nomi va "
         "vaqti bilan ro'yxat bo'lib chiqadi. Ro'yxat tagidagi tugmalar orqali uni "
@@ -205,7 +212,7 @@ def build_help(sleep_enabled: bool, sleep_start: str, sleep_end: str,
         f"{ai_line}\n\n"
         f"{sleep_line}\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "💡 <i>Kontakt yuborish: 📎 (skrepka) → Kontakt → kerakli odamni tanlang.</i>"
+        "💡 <i>Kontakt kartasi orqali yuborilgan kontaktlargina hisobotga qo'shiladi.</i>"
     )
 
 

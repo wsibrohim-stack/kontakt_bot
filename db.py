@@ -27,6 +27,13 @@ CREATE TABLE IF NOT EXISTS settings (
     ai_mode INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS access (
+    user_id INTEGER PRIMARY KEY,
+    authenticated INTEGER NOT NULL DEFAULT 0,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    blocked INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT
+);
 """
 
 
@@ -94,6 +101,20 @@ def get_contacts_for_day(user_id: int, day: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def get_username_for_phone(user_id: int, phone: str) -> str | None:
+    """Shu foydalanuvchi ilgari saqlagan kontaktlardan raqamga mos username'ni topadi."""
+    with _connect() as con:
+        row = con.execute(
+            "SELECT username FROM contacts WHERE user_id = ? AND phone = ? "
+            "AND username IS NOT NULL AND TRIM(username) != '' "
+            "ORDER BY day DESC, created_at DESC, id DESC LIMIT 1",
+            (user_id, phone),
+        ).fetchone()
+    if not row:
+        return None
+    return (row["username"] or "").strip().lstrip("@") or None
+
+
 def get_funny_names(user_id: int) -> set[str]:
     with _connect() as con:
         rows = con.execute(
@@ -127,6 +148,65 @@ def set_ai_mode(user_id: int, enabled: bool) -> None:
         )
 
 
+# --- Parol himoyasi (access) ---
+
+def get_access(user_id: int) -> dict:
+    """Foydalanuvchining parol holati: authenticated, failed_attempts, blocked."""
+    with _connect() as con:
+        row = con.execute(
+            "SELECT * FROM access WHERE user_id = ?", (user_id,)
+        ).fetchone()
+    if not row:
+        return {"authenticated": False, "failed_attempts": 0, "blocked": False}
+    return {
+        "authenticated": bool(row["authenticated"]),
+        "failed_attempts": int(row["failed_attempts"] or 0),
+        "blocked": bool(row["blocked"]),
+    }
+
+
+def mark_authenticated(user_id: int) -> None:
+    now = datetime.now(config.TZ).strftime("%Y-%m-%d %H:%M:%S")
+    with _connect() as con:
+        con.execute(
+            """
+            INSERT INTO access (user_id, authenticated, failed_attempts, blocked, updated_at)
+            VALUES (?, 1, 0, 0, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                authenticated = 1,
+                failed_attempts = 0,
+                blocked = 0,
+                updated_at = excluded.updated_at
+            """,
+            (user_id, now),
+        )
+
+
+def record_password_failure(user_id: int, max_attempts: int) -> dict:
+    """Noto'g'ri parolni qayd etadi va yangilangan holatni qaytaradi."""
+    now = datetime.now(config.TZ).strftime("%Y-%m-%d %H:%M:%S")
+    with _connect() as con:
+        con.execute(
+            """
+            INSERT INTO access (user_id, authenticated, failed_attempts, blocked, updated_at)
+            VALUES (?, 0, 1, CASE WHEN 1 >= ? THEN 1 ELSE 0 END, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                failed_attempts = access.failed_attempts + 1,
+                blocked = CASE WHEN access.failed_attempts + 1 >= ? THEN 1 ELSE access.blocked END,
+                updated_at = excluded.updated_at
+            """,
+            (user_id, max_attempts, now, max_attempts),
+        )
+        row = con.execute(
+            "SELECT * FROM access WHERE user_id = ?", (user_id,)
+        ).fetchone()
+    return {
+        "authenticated": bool(row["authenticated"]),
+        "failed_attempts": int(row["failed_attempts"] or 0),
+        "blocked": bool(row["blocked"]),
+    }
+
+
 # --- Bulutli zaxira uchun eksport / import ---
 
 def export_all() -> dict:
@@ -135,11 +215,14 @@ def export_all() -> dict:
             "SELECT * FROM contacts ORDER BY id ASC").fetchall()]
         settings = [dict(r) for r in con.execute(
             "SELECT * FROM settings").fetchall()]
+        access = [dict(r) for r in con.execute(
+            "SELECT * FROM access ORDER BY user_id").fetchall()]
     return {
-        "version": 1,
+        "version": 2,
         "exported_at": datetime.now(config.TZ).isoformat(timespec="seconds"),
         "contacts": contacts,
         "settings": settings,
+        "access": access,
     }
 
 
@@ -149,6 +232,7 @@ def import_all(data: dict) -> None:
         return
     contacts = data.get("contacts") or []
     settings = data.get("settings") or []
+    access = data.get("access") or []
     with _connect() as con:
         for c in contacts:
             if not isinstance(c, dict):
@@ -190,6 +274,25 @@ def import_all(data: dict) -> None:
                     updated_at = excluded.updated_at
                 """,
                 (int(s["user_id"]), 1 if s.get("ai_mode") else 0, s.get("updated_at")),
+            )
+        for a in access:
+            if not isinstance(a, dict) or a.get("user_id") is None:
+                continue
+            con.execute(
+                """
+                INSERT INTO access (user_id, authenticated, failed_attempts, blocked, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    authenticated = excluded.authenticated,
+                    failed_attempts = excluded.failed_attempts,
+                    blocked = excluded.blocked,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    int(a["user_id"]), 1 if a.get("authenticated") else 0,
+                    int(a.get("failed_attempts") or 0), 1 if a.get("blocked") else 0,
+                    a.get("updated_at"),
+                ),
             )
 
 
