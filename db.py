@@ -35,6 +35,11 @@ CREATE TABLE IF NOT EXISTS access (
     blocked INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS phone_aliases (
+    phone TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    updated_at TEXT
+);
 """
 
 
@@ -77,6 +82,12 @@ def save_contact(user_id: int, phone: str, original_name: str,
     username = (username or "").strip().lstrip("@") or None
     funny_name = (funny_name or "").strip() or None
     with _connect() as con:
+        # Raqamga qo'lda biriktirilgan username (admin /alias) ustuvor
+        alias = con.execute(
+            "SELECT username FROM phone_aliases WHERE phone = ?", (phone,)
+        ).fetchone()
+        if alias and (alias["username"] or "").strip():
+            username = alias["username"].strip().lstrip("@") or username
         con.execute(
             """
             INSERT INTO contacts (user_id, phone, original_name, username,
@@ -122,6 +133,55 @@ def get_username_for_phone(user_id: int, phone: str) -> str | None:
     return (row["username"] or "").strip().lstrip("@") or None
 
 
+def get_phone_alias(phone: str) -> dict | None:
+    """Raqamga qo'lda biriktirilgan username (admin /alias buyrug'i orqali)."""
+    with _connect() as con:
+        row = con.execute(
+            "SELECT phone, username, updated_at FROM phone_aliases WHERE phone = ?",
+            (phone,),
+        ).fetchone()
+    return _row(row)
+
+
+def list_phone_aliases() -> list[dict]:
+    """Barcha qo'lda biriktirilgan raqam -> username juftliklari."""
+    with _connect() as con:
+        rows = con.execute(
+            "SELECT phone, username, updated_at FROM phone_aliases ORDER BY phone"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def set_phone_alias(phone: str, username: str) -> dict:
+    """Raqamga username biriktiradi va shu raqamli mavjud kontaktlarni yangilaydi."""
+    username = (username or "").strip().lstrip("@")
+    if not phone or not username:
+        raise ValueError("phone va username bo'sh bo'lmasligi kerak")
+    now = datetime.now(config.TZ).strftime("%Y-%m-%d %H:%M:%S")
+    with _connect() as con:
+        con.execute(
+            """
+            INSERT INTO phone_aliases (phone, username, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(phone) DO UPDATE SET
+                username = excluded.username,
+                updated_at = excluded.updated_at
+            """,
+            (phone, username, now),
+        )
+        cur = con.execute(
+            "UPDATE contacts SET username = ? WHERE phone = ?",
+            (username, phone),
+        )
+        row = con.execute(
+            "SELECT phone, username, updated_at FROM phone_aliases WHERE phone = ?",
+            (phone,),
+        ).fetchone()
+    result = dict(row)
+    result["updated_contacts"] = int(cur.rowcount or 0)
+    return result
+
+
 def get_known_contact_for_phone(user_id: int, phone: str) -> dict | None:
     """Shu foydalanuvchining raqam bo'yicha ma'lum kontakt ma'lumotlari.
 
@@ -134,7 +194,16 @@ def get_known_contact_for_phone(user_id: int, phone: str) -> dict | None:
             "ORDER BY day DESC, created_at DESC, id DESC",
             (user_id, phone),
         ).fetchall()
+        alias_row = con.execute(
+            "SELECT username FROM phone_aliases WHERE phone = ?", (phone,)
+        ).fetchone()
+    alias_username = (
+        (alias_row["username"] or "").strip().lstrip("@") if alias_row else ""
+    )
     if not rows:
+        if alias_username:
+            return {"original_name": "", "username": alias_username,
+                    "funny_name": None, "contact_user_id": None}
         return None
     info = {"original_name": "", "username": None, "funny_name": None,
             "contact_user_id": None}
@@ -155,6 +224,8 @@ def get_known_contact_for_phone(user_id: int, phone: str) -> dict | None:
             info["funny_name"] = funny
         if info["username"] and info["original_name"] and info["funny_name"]:
             break
+    if alias_username:
+        info["username"] = alias_username
     return info
 
 
@@ -297,12 +368,15 @@ def export_all() -> dict:
             "SELECT * FROM settings").fetchall()]
         access = [dict(r) for r in con.execute(
             "SELECT * FROM access ORDER BY user_id").fetchall()]
+        aliases = [dict(r) for r in con.execute(
+            "SELECT * FROM phone_aliases ORDER BY phone").fetchall()]
     return {
-        "version": 2,
+        "version": 3,
         "exported_at": datetime.now(config.TZ).isoformat(timespec="seconds"),
         "contacts": contacts,
         "settings": settings,
         "access": access,
+        "phone_aliases": aliases,
     }
 
 
@@ -381,6 +455,31 @@ def import_all(data: dict) -> None:
                     a.get("updated_at"),
                 ),
             )
+        for pa in (data.get("phone_aliases") or []):
+            if not isinstance(pa, dict):
+                continue
+            phone = str(pa.get("phone") or "").strip()
+            username = str(pa.get("username") or "").strip().lstrip("@")
+            if not phone or not username:
+                continue
+            con.execute(
+                """
+                INSERT INTO phone_aliases (phone, username, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(phone) DO UPDATE SET
+                    username = excluded.username,
+                    updated_at = excluded.updated_at
+                """,
+                (phone, username, pa.get("updated_at")),
+            )
+        # Qo'lda biriktirilgan username'lar kontaktlarda ham aks etsin
+        con.execute(
+            "UPDATE contacts SET username = ("
+            "SELECT pa.username FROM phone_aliases pa WHERE pa.phone = contacts.phone"
+            ") WHERE EXISTS ("
+            "SELECT 1 FROM phone_aliases pa WHERE pa.phone = contacts.phone"
+            ")"
+        )
 
 
 def dumps(data: dict) -> str:

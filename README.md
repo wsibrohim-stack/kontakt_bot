@@ -36,6 +36,11 @@ parol himoyasi hamda uyqu rejimi mavjud.
     xabar beradi (bot buni oldindan bila olmaydi).
   - Telegram Bot API telefon raqamidan username'ni to'g'ridan-to'g'ri aniqlay olmaydi; telefon
     havolasi raqam egasining maxfiylik sozlamalariga bog'liq.
+  - **Qo'lda biriktirish (admin):** `/alias +998901234567 @username` buyrug'i raqamga username
+    biriktiradi (masalan, lichka Telegram'da ko'rinib turgan bo'lsa). Shundan keyin bu raqam
+    kelganda bot username'ni ko'rsatadi, «👤 Lichkasini ochish» tugmasini `t.me/username` ga
+    ulaydi, kontakt kartasida `@username` dan foydalanadi; avval saqlangan mos kontaktlar ham
+    yangilanadi. Biriktirishlar bulutli zaxiraga ham kiradi.
   - **Bir xil raqam 2-marta yuborilsa** (o'sha kuni) bot matn ko'rinishida ogohlantiradi:
     raqam, avval yuborilgan vaqt, ma'lum bo'lsa ism/username ko'rsatiladi va raqam hisobotga
     qayta qo'shilmaydi (avvalgi vaqt saqlanadi). Avvalgi kunlarda yuborilgan bo'lsa — eslatma
@@ -104,6 +109,7 @@ parol himoyasi hamda uyqu rejimi mavjud.
 | `/ai` | Intellekt rejimini yoqish |
 | `/chiqish` | Intellekt rejimidan chiqish |
 | `/help` | Yordam |
+| `/alias +998901234567 @username` | Admin uchun: raqamga username qo'lda biriktirish (argumentlarsiz — ro'yxat) |
 
 ## Sozlash (.env)
 
@@ -174,7 +180,7 @@ Muhim:
 cd C:\Users\aibro\kontakt_bot
 pip install -r requirements.txt
 python desktop.py        # xavfsiz oyna (Render'ni avtomatik to'xtatadi/qaytaradi)
-python selftest.py       # 17 ta test (tarmoqsiz)
+python selftest.py       # 21 ta test (tarmoqsiz)
 ```
 
 `python bot.py` ni faqat Render'dagi bot to'xtatilgan bo'lsa ishga tushiring.
@@ -202,7 +208,7 @@ Bot Render'da `kontakt-bot` nomli **Web Service** sifatida ishlaydi:
 | `cloud.py` | GitHub orqali bulutli zaxira |
 | `desktop.py` | Kompyuterda ishlatish oynasi: Render'ni to'xtatish/qaytarish, botni boshqarish, `--resume` |
 | `renderctl.py` | Render API orqali xizmatni suspend/resume qilish va health-check |
-| `selftest.py` | 17 ta avtomatik test (tarmoqsiz) |
+| `selftest.py` | 21 ta avtomatik test (tarmoqsiz) |
 | `kompyuterda_ishga_tushirish.bat`, `render_qaytarish.bat`, `start_bot.bat` | Ish stolidagi yorliqlar uchun ishga tushiruvchi fayllar |
 | `assets/fonts/` | PDF uchun DejaVu shriftlari (litsenziya bilan) |
 

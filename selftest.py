@@ -72,6 +72,7 @@ def fresh_db() -> None:
         con.execute("DELETE FROM contacts")
         con.execute("DELETE FROM settings")
         con.execute("DELETE FROM access")
+        con.execute("DELETE FROM phone_aliases")
 
 
 def make_rows(n: int, day: str = "2026-12-25") -> list[dict]:
@@ -576,6 +577,108 @@ async def test_phone_text_lookup():
         assert len(db.get_contacts_for_day(45, day)) == 2
 
 
+async def test_phone_alias():
+    fresh_db()
+    admin_id = 6287868434
+    phone = "+998873920179"
+    username = "ss04021991ss"
+    fixed = datetime(2026, 12, 25, 16, 20, 0, tzinfo=config.TZ)
+    day = "2026-12-25"
+    ctx = FakeContext()
+
+    async def no_lookup(_phone):
+        return ("", "")
+
+    # 1) Admin bo'lmagan foydalanuvchi /alias qila olmaydi
+    with patch(config, "BOT_ADMIN_ID", admin_id), patch(config, "BOT_OWNER_ID", 0):
+        ctx.args = [phone, username]
+        m_non = FakeMessage(text=f"/alias {phone} @{username}")
+        await bot.cmd_alias(FakeUpdate(message=m_non, user=FakeUser(uid=45)), ctx)
+        assert "faqat bot admini" in m_non.replies[0][0]
+        assert db.get_phone_alias(phone) is None
+
+        # 2) Admin noto'g'ri username bilan yuborsa — saqlanmaydi
+        ctx.args = [phone, "@not valid!"]
+        m_bad = FakeMessage(text="/alias")
+        await bot.cmd_alias(FakeUpdate(message=m_bad, user=FakeUser(uid=admin_id)), ctx)
+        assert "Noto'g'ri format" in m_bad.replies[0][0]
+        assert db.get_phone_alias(phone) is None
+
+        # Eski username'siz kontakt (masalan, 3-hisobda saqlangan raqam)
+        db.save_contact(77, phone, "", None, None, None, day, f"{day} 16:05:31")
+
+        # 3) Admin /alias bilan biriktiradi — mavjud kontakt ham yangilanadi
+        ctx.args = ["+998 87 392 01 79", f"@{username}"]
+        m_ok = FakeMessage(text="/alias")
+        await bot.cmd_alias(FakeUpdate(message=m_ok, user=FakeUser(uid=admin_id)), ctx)
+        ok_text = m_ok.replies[0][0]
+        assert "biriktirildi" in ok_text and phone in ok_text and f"@{username}" in ok_text
+        assert "1 ta kontakt" in ok_text
+        assert db.get_phone_alias(phone)["username"] == username
+        assert db.get_contact_for_day(77, phone, day)["username"] == username
+
+        # 4) Xuddi shu raqam bugun qayta yozilsa: ogohlantirish, username, to'g'ri
+        #    tugma va kontakt kartasi @username bilan
+        with patch(config, "now_local", lambda: fixed), \
+             patch(bot, "lookup_telegram_by_phone", no_lookup), \
+             patch(ai, "enabled", lambda: False):
+            msg = FakeMessage(text="+998 87 392 01 79", chat_id=78)
+            await bot.on_phone_text(FakeUpdate(message=msg, user=FakeUser(uid=77)), ctx)
+        assert len(msg.replies) == 1
+        text, kwargs = msg.replies[0]
+        assert "OGOHLANTIRISH" in text and f"@{username}" in text and "16:05" in text
+        assert kwargs["reply_markup"].inline_keyboard[0][0].url == f"https://t.me/{username}"
+        assert msg.contacts_sent == [{"phone_number": phone, "first_name": f"@{username}"}]
+        rows = db.get_contacts_for_day(77, day)
+        assert len(rows) == 1 and rows[0]["username"] == username
+
+        # 5) Boshqa hisob raqamni yangi matn sifatida yuborsa ham alias ishlaydi
+        with patch(config, "now_local", lambda: fixed), \
+             patch(bot, "lookup_telegram_by_phone", no_lookup), \
+             patch(ai, "enabled", lambda: False):
+            msg2 = FakeMessage(text=phone, chat_id=79)
+            await bot.on_phone_text(FakeUpdate(message=msg2, user=FakeUser(uid=79)), ctx)
+        text2, kwargs2 = msg2.replies[0]
+        assert f"@{username}" in text2 and "aniqlanmadi" not in text2
+        assert kwargs2["reply_markup"].inline_keyboard[0][0].url == f"https://t.me/{username}"
+        assert msg2.contacts_sent == [{"phone_number": phone, "first_name": f"@{username}"}]
+        assert db.get_contact_for_day(79, phone, day)["username"] == username
+
+        # 6) Kontakt kartasi orqali username'siz kelsa ham alias qo'llanadi
+        contact = SimpleNamespace(
+            phone_number="+998 87 392 01 79", first_name="", last_name="",
+            user_id=None, vcard=None,
+        )
+        msg3 = FakeMessage(contact=contact, chat_id=80)
+        with patch(config, "now_local", lambda: fixed), patch(ai, "enabled", lambda: False):
+            await bot.on_contact(FakeUpdate(message=msg3, user=FakeUser(uid=80)), ctx)
+        text3, kwargs3 = msg3.replies[0]
+        assert f"@{username}" in text3 and "kulgili nom" not in text3
+        assert kwargs3["reply_markup"].inline_keyboard[0][0].url == f"https://t.me/{username}"
+        assert msg3.contacts_sent == [{"phone_number": phone, "first_name": f"@{username}"}]
+        assert db.get_contact_for_day(80, phone, day)["username"] == username
+
+        # 7) Alias bulutli zaxira eksport/importida saqlanadi
+        data = db.export_all()
+        assert data["version"] == 3
+        assert data["phone_aliases"] == [{
+            "phone": phone, "username": username,
+            "updated_at": data["phone_aliases"][0]["updated_at"],
+        }]
+        fresh_db()
+        assert db.get_phone_alias(phone) is None
+        db.import_all(data)
+        assert db.get_phone_alias(phone)["username"] == username
+        assert db.get_contact_for_day(77, phone, day)["username"] == username
+
+        # 8) /alias ro'yxati mavjud biriktirishni ko'rsatadi
+        ctx.args = []
+        m_list = FakeMessage(text="/alias")
+        await bot.cmd_alias(FakeUpdate(message=m_list, user=FakeUser(uid=admin_id)), ctx)
+        list_text = m_list.replies[0][0]
+        assert phone in list_text and f"@{username}" in list_text
+
+
 async def test_resolve_username_vcard():
     bot_obj = FakeBot()
 
@@ -1014,7 +1117,7 @@ async def test_password_gate():
 
         # 11) Holat bulutli zaxira eksport/importida saqlanadi
         data = db.export_all()
-        assert data["version"] == 2
+        assert data["version"] == 3
         by_uid = {a["user_id"]: a for a in data["access"]}
         assert by_uid[78]["authenticated"] == 1 and by_uid[77]["blocked"] == 1
         fresh_db()
@@ -1556,6 +1659,7 @@ TESTS = [
     test_contact_with_username,
     test_contact_without_username,
     test_phone_text_lookup,
+    test_phone_alias,
     test_resolve_username_vcard,
     test_report_and_callbacks,
     test_report_chunking_and_exports,

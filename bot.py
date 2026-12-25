@@ -341,6 +341,17 @@ def _help_text() -> str:
 # --------------------------------------------------------------------------
 
 _PHONE_TEXT_RE = re.compile(r"^[+\(]?\d[\d\s\-\(\)]{6,22}$")
+_USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
+
+
+def phone_alias_username(phone: str) -> str:
+    """Raqamga qo'lda biriktirilgan username (admin /alias), bo'lmasa ''."""
+    try:
+        alias = db.get_phone_alias(phone) or {}
+    except Exception as exc:  # noqa: BLE001
+        log.info("phone_alias o'qish xatosi: %s", _short(exc))
+        return ""
+    return str(alias.get("username") or "").strip().lstrip("@")
 
 
 def is_phone_text(text: str | None) -> bool:
@@ -1008,6 +1019,8 @@ async def process_contact(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
     existing = db.get_contact_for_day(user.id, phone, day)
     if existing and not username and existing.get("username"):
         username = existing["username"]
+    if not username:
+        username = phone_alias_username(phone) or None
 
     funny = None
     if not username:
@@ -1111,12 +1124,13 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     day = now.strftime("%Y-%m-%d")
     now_hm = now.strftime("%H:%M")
     auto_open = db.get_auto_open(user.id)
+    alias_username = phone_alias_username(phone)
 
     # 1) Bugun shu raqam allaqachon yuborilganmi? -> matn ko'rinishida ogohlantirish
     existing_today = db.get_contact_for_day(user.id, phone, day)
     if existing_today:
         prev_time = (existing_today.get("created_at") or "")[11:16] or now_hm
-        ex_uname = (existing_today.get("username") or "").strip().lstrip("@")
+        ex_uname = alias_username or (existing_today.get("username") or "").strip().lstrip("@")
         ex_orig = (existing_today.get("original_name") or "").strip()
         if ex_orig == "Noma'lum":
             ex_orig = ""
@@ -1170,7 +1184,7 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if auto_open:
         tg_name, tg_username = await lookup_telegram_by_phone(phone)
 
-    username = prev_username or tg_username or None
+    username = alias_username or prev_username or tg_username or None
     original_name = prev_original or tg_name or ""
     funny = prev_funny or None
 
@@ -1315,6 +1329,88 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
         _help_text(), parse_mode=ParseMode.HTML, reply_markup=main_keyboard(),
         link_preview_options=NO_PREVIEW,
+    )
+
+
+async def cmd_alias(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Admin buyrug'i: telefon raqamiga username qo'lda biriktiradi.
+
+    /alias +998901234567 @username
+    """
+    user = update.effective_user
+    message = update.effective_message
+    admin_id = _admin_chat_id()
+    if not admin_id or not user or int(user.id) != int(admin_id):
+        await message.reply_text(
+            "⛔ Bu buyruq faqat bot admini uchun.",
+            parse_mode=ParseMode.HTML, link_preview_options=NO_PREVIEW,
+        )
+        return
+
+    args = [str(a).strip() for a in (getattr(context, "args", None) or []) if str(a).strip()]
+    e = html.escape
+    if len(args) < 2:
+        lines = [
+            "🔗 <b>Raqam ↔ username biriktirish</b>",
+            "",
+            "Format: <code>/alias +998901234567 @username</code>",
+            "",
+            "Biriktirilgan raqam kelganda bot lichkani shu username bilan ko'rsatadi, "
+            "«👤 Lichkasini ochish» tugmasini shu lichkaga ulaydi va kontakt kartasida "
+            "ham shu username'dan foydalanadi.",
+        ]
+        aliases = db.list_phone_aliases()
+        if aliases:
+            lines += ["", "📋 <b>Mavjud biriktirishlar:</b>"]
+            for item in aliases[:40]:
+                lines.append(
+                    f"• <code>{e(str(item.get('phone') or ''))}</code> — "
+                    f"<b>@{e(str(item.get('username') or ''))}</b>"
+                )
+            if len(aliases) > 40:
+                lines.append(f"… yana {len(aliases) - 40} ta")
+        await message.reply_text(
+            "\n".join(lines), parse_mode=ParseMode.HTML,
+            link_preview_options=NO_PREVIEW,
+        )
+        return
+
+    phone = normalize_phone(args[0])
+    username = args[1].strip().lstrip("@")
+    if not phone or not _USERNAME_RE.match(username):
+        await message.reply_text(
+            "⚠️ Noto'g'ri format.\n\n"
+            "Masalan: <code>/alias +998901234567 @username</code>\n"
+            "<i>Raqam to'liq, username esa lotin harflari, raqam va pastki chiziqdan "
+            "iborat bo'lishi kerak.</i>",
+            parse_mode=ParseMode.HTML, link_preview_options=NO_PREVIEW,
+        )
+        return
+
+    try:
+        result = db.set_phone_alias(phone, username)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Alias saqlash xatosi: %s", _short(exc))
+        await message.reply_text(
+            "⚠️ Username'ni saqlab bo'lmadi. Birozdan so'ng qayta urinib ko'ring.",
+            parse_mode=ParseMode.HTML, link_preview_options=NO_PREVIEW,
+        )
+        return
+    BACKUP.request_sync()
+
+    updated = int(result.get("updated_contacts") or 0)
+    extra = (
+        f"\n♻️ Avval saqlangan {updated} ta kontakt ham yangilandi."
+        if updated else ""
+    )
+    await message.reply_text(
+        "✅ <b>Raqam va username biriktirildi!</b>\n\n"
+        f"📞 Raqam: <code>{e(phone)}</code>\n"
+        f"🔗 Lichkasi: <b>@{e(username)}</b>"
+        f"{extra}\n\n"
+        "Endi bu raqam kelganda bot lichkani shu username bilan ko'rsatadi va "
+        "«👤 Lichkasini ochish» tugmasini shu lichkaga ulaydi.",
+        parse_mode=ParseMode.HTML, link_preview_options=NO_PREVIEW,
     )
 
 
@@ -1825,6 +1921,7 @@ def build_application() -> Application:
     app.add_handler(CommandHandler(["hisobot", "report"], send_report))
     app.add_handler(CommandHandler(["ai", "intellekt"], cmd_ai))
     app.add_handler(CommandHandler(["chiqish", "exit", "stop"], cmd_ai_off))
+    app.add_handler(CommandHandler("alias", cmd_alias))
 
     # Xabarlar
     app.add_handler(MessageHandler(filters.CONTACT, on_contact))
