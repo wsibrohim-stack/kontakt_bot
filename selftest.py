@@ -241,6 +241,8 @@ def test_phone_helpers():
     assert bot.normalize_phone("998901234567") == "+998901234567"
     assert bot.normalize_phone("901234567") == "+998901234567"
     assert bot.normalize_phone("00 998 90 123 45 67") == "+998901234567"
+    assert bot.normalize_phone("8 90 123 45 67") == "+998901234567"
+    assert bot.normalize_phone("8 (93) 311-95-14") == "+998933119514"
     assert bot.normalize_phone("") == ""
     assert bot.normalize_phone("abc") == ""
 
@@ -1224,6 +1226,62 @@ async def test_owner_relay():
         assert db.get_contacts_for_day(source_id, day) == []
 
 
+async def test_cloud_backup_startup():
+    fresh_db()
+    calls = {"n": 0}
+
+    async def no_sleep(_):
+        return None
+
+    async def always_fail():
+        calls["n"] += 1
+        raise RuntimeError("tarmoq xatosi")
+
+    with patch(bot.cloud, "enabled", lambda: True), \
+         patch(bot.cloud, "pull", always_fail), \
+         patch(bot.asyncio, "sleep", no_sleep):
+        backup = bot._Backup()
+        try:
+            await backup.startup()
+            raise AssertionError("RuntimeError kutilgan edi")
+        except RuntimeError:
+            pass
+        assert calls["n"] == 3 and backup._ready is False
+        # Zaxira yuklanmaguncha bulutga yozilmaydi (zaxirani o'chirib yubormaslik uchun)
+        backup.request_sync()
+        assert backup._task is None
+
+    attempts = {"n": 0}
+
+    async def flaky_pull():
+        attempts["n"] += 1
+        if attempts["n"] < 2:
+            raise RuntimeError("vaqtincha")
+        return {
+            "contacts": [],
+            "settings": [],
+            "access": [{
+                "user_id": 99, "authenticated": 1,
+                "failed_attempts": 0, "blocked": 0, "updated_at": "x",
+            }],
+        }
+
+    with patch(bot.cloud, "enabled", lambda: True), \
+         patch(bot.cloud, "pull", flaky_pull), \
+         patch(bot.asyncio, "sleep", no_sleep):
+        backup2 = bot._Backup()
+        await backup2.startup()
+    assert attempts["n"] == 2 and backup2._ready is True
+    assert db.get_access(99)["authenticated"] is True
+
+    # Bulut o'chirilgan bo'lsa — hech narsa yuklanmaydi va xato chiqmaydi
+    backup3 = bot._Backup()  # cloud o'chirilgan paytda yaratiladi
+    with patch(bot.cloud, "enabled", lambda: False):
+        await backup3.startup()
+        backup3.request_sync()
+        assert backup3._task is None
+
+
 def test_render_control():
     # 1) Sozlamalar bo'lmasa — Render boshqaruvi o'chirilgan, --resume ogohlantiradi
     with patch(config, "RENDER_API_KEY", ""), \
@@ -1367,6 +1425,7 @@ TESTS = [
     test_password_gate,
     test_auto_open_toggle,
     test_owner_relay,
+    test_cloud_backup_startup,
     test_render_control,
     test_cloud_helpers_disabled,
 ]

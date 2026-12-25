@@ -219,6 +219,12 @@ def is_phone_text(text: str | None) -> bool:
     return 7 <= len(digits) <= 15
 
 
+_UZ_CODES = {
+    "20", "33", "50", "55", "71", "77", "88",
+    "90", "91", "93", "94", "95", "97", "98", "99",
+}
+
+
 def normalize_phone(raw: str | None) -> str:
     """Telefon raqamini yagona ko'rinishga keltiradi (masalan +998901234567)."""
     raw = (raw or "").strip()
@@ -231,6 +237,8 @@ def normalize_phone(raw: str | None) -> str:
         return "+" + digits
     if len(digits) == 9:
         return "+998" + digits
+    if len(digits) == 10 and digits.startswith("8") and digits[1:3] in _UZ_CODES:
+        return "+998" + digits[1:]
     return "+" + digits if raw.startswith("+") else digits
 
 
@@ -389,15 +397,32 @@ class _Backup:
     def __init__(self) -> None:
         self._dirty = False
         self._task: asyncio.Task | None = None
+        self._ready = not cloud.enabled()
 
     async def startup(self) -> None:
         if not cloud.enabled():
             return
-        try:
-            data = await cloud.pull()
-        except Exception as exc:  # noqa: BLE001
-            log.warning("Bulutdan zaxira yuklanmadi: %s", _short(exc))
-            return
+        # Render/GitHub vaqtincha javob bermasa, bot bo'sh baza bilan ishga tushib
+        # qolmasligi kerak: bir necha marta urinamiz, bo'lmasa ishga tushishni to'xtatamiz.
+        last_exc: Exception | None = None
+        data = None
+        for attempt in range(3):
+            try:
+                data = await cloud.pull()
+                last_exc = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                log.warning(
+                    "Bulutdan zaxira yuklanmadi (urinish %d/3): %s",
+                    attempt + 1, _short(exc),
+                )
+                if attempt < 2:
+                    await asyncio.sleep(2.0 * (attempt + 1))
+        if last_exc is not None:
+            raise RuntimeError(
+                "Bulut zaxirasi yuklanmadi — bot bo'sh baza bilan ishga tushmaydi"
+            ) from last_exc
         if data:
             try:
                 db.import_all(data)
@@ -405,11 +430,13 @@ class _Backup:
                          len(data.get("contacts") or []))
             except Exception as exc:  # noqa: BLE001
                 log.warning("Bulut zaxirasini bazaga yozish xatosi: %s", _short(exc))
+                raise
         else:
             log.info("Bulutda zaxira topilmadi — yangi baza yaratiladi")
+        self._ready = True
 
     def request_sync(self) -> None:
-        if not cloud.enabled():
+        if not cloud.enabled() or not self._ready:
             return
         self._dirty = True
         if self._task is None or self._task.done():
