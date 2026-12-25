@@ -1141,28 +1141,45 @@ def test_render_control():
         st["calls"].clear()
         assert renderctl.suspend_and_wait(timeout=2, poll=0.01) is True
         assert st["calls"] == [
+            ("GET", "/services/srv-test"),
             ("POST", "/services/srv-test/suspend"),
             ("GET", "/services/srv-test"),
         ]
+        # 2b) Allaqachon suspended bo'lsa — qayta POST yuborilmaydi
+        st["calls"].clear()
+        assert renderctl.suspend_and_wait(timeout=2, poll=0.01) is True
+        assert st["calls"] == [("GET", "/services/srv-test"), ("GET", "/services/srv-test")]
 
         # 3) Resume: POST + 'not_suspended' + health 200 bo'lguncha kutish
         st["calls"].clear()
         assert renderctl.resume_and_wait(timeout=2, poll=0.01) is True
         assert st["calls"] == [
+            ("GET", "/services/srv-test"),
             ("POST", "/services/srv-test/resume"),
             ("GET", "/services/srv-test"),
         ]
         assert len(health_seq) == 2
 
-        # 4) --resume (zaxira usul) muvaffaqiyatli yakunlanganda 0 qaytaradi
+        # 4) --resume (zaxira usul): xizmat allaqachon ishlayotgan bo'lsa ham
+        #    xato bermaydi va POST resume yubormaydi (Render 400 qaytaradi)
+        st["calls"].clear()
+        health_seq.clear()
         out = io.StringIO()
         with redirect_stdout(out):
             assert desktop.cli_resume() == 0
         assert "qayta yoqildi" in out.getvalue()
-        assert st["calls"][-2:] == [
-            ("POST", "/services/srv-test/resume"),
-            ("GET", "/services/srv-test"),
-        ]
+        assert st["calls"] and all(c[0] == "GET" for c in st["calls"])
+
+        # 4a) Suspend holatidan --resume: POST resume yuboriladi
+        st["suspended"] = "suspended"
+        st["calls"].clear()
+        health_seq.clear()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            assert desktop.cli_resume() == 0
+        assert "qayta yoqildi" in out.getvalue()
+        assert ("POST", "/services/srv-test/resume") in st["calls"]
+        assert st["suspended"] == "not_suspended"
 
         # 4b) Oyna ochiq bo'lsa (qulf band bo'lsa) --resume Render'ni qaytarmaydi
         if os.name == "nt":

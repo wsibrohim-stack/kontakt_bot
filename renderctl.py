@@ -61,16 +61,36 @@ def service_state(timeout: float = 15.0) -> str:
     return str(data.get("suspended") or "")
 
 
-def suspend(timeout: float = 20.0) -> None:
-    """Render xizmatini to'xtatadi (suspend)."""
+def suspend(timeout: float = 20.0) -> bool:
+    """Render xizmatini to'xtatadi (suspend).
+
+    Xizmat allaqachon to'xtatilgan bo'lsa — buyruq yubormaydi va False qaytaradi.
+    """
     sid = config.RENDER_SERVICE_ID.strip()
+    try:
+        if service_state(timeout=min(timeout, 10.0)) == "suspended":
+            return False
+    except RuntimeError:
+        pass
     _call("POST", f"/services/{sid}/suspend", timeout)
+    return True
 
 
-def resume(timeout: float = 20.0) -> None:
-    """Render xizmatini qayta yoqadi (resume)."""
+def resume(timeout: float = 20.0) -> bool:
+    """Render xizmatini qayta yoqadi (resume).
+
+    Xizmat allaqachon ishlayotgan bo'lsa — buyruq yubormaydi va False qaytaradi
+    (Render bunday holatda HTTP 400 «only services suspended by a user can be resumed»
+    qaytaradi).
+    """
     sid = config.RENDER_SERVICE_ID.strip()
+    try:
+        if service_state(timeout=min(timeout, 10.0)) == "not_suspended":
+            return False
+    except RuntimeError:
+        pass
     _call("POST", f"/services/{sid}/resume", timeout)
+    return True
 
 
 def wait_for(state: str, timeout: float = 60.0, poll: float = 2.0) -> str:

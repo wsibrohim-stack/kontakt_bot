@@ -359,8 +359,13 @@ def run_gui() -> int:
                     ))
                     # Ehtiyot uchun: to'xtatish buyrug'i yetib borgan bo'lsa, qayta yoqamiz
                     try:
-                        renderctl.resume()
-                        self._emit("log", "Render'dagi bot holati tiklanmoqda (resume).")
+                        acted = renderctl.resume()
+                        if acted:
+                            self._emit("log", "Render'dagi bot holati tiklanmoqda (resume).")
+                        else:
+                            self._emit(
+                                "log", "Render'dagi bot avvalgidek ishlashda davom etmoqda.",
+                            )
                     except Exception:  # noqa: BLE001
                         pass
                     self._emit("status", "❌ Render'dagi botni to'xtatib bo'lmadi")
