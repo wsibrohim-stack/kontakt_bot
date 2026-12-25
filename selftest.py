@@ -257,6 +257,14 @@ def test_phone_helpers():
     assert kb2.inline_keyboard[0][0].url == "https://t.me/ali_uz"
     assert kb2.inline_keyboard[0][0].text == "👤 Lichkasini ochish"
 
+    # Kontakt kartasidagi ism qoidasi
+    assert bot.contact_card_name("+998901234567", "Ali Valiyev", None, "ali_uz") == "Ali Valiyev"
+    assert bot.contact_card_name("+998901234567", "Noma'lum", "Tarvuzquloq", None) == "Tarvuzquloq"
+    assert bot.contact_card_name("+998901234567", "Vali Karimov", "Tarvuzquloq", None) == "Tarvuzquloq"
+    assert bot.contact_card_name("+998901234567", "", None, "ali_uz") == "@ali_uz"
+    assert bot.contact_card_name("+998901234567") == "+998901234567"
+    assert bot.contact_card_name("+998901234567", "  Oqila   Karimova ", None, "ali_uz") == "Oqila Karimova"
+
 
 def test_funny_names():
     used: set[str] = set()
@@ -317,7 +325,11 @@ async def test_contact_with_username():
     assert "Lichkasi" in text
     buttons = kwargs["reply_markup"].inline_keyboard
     assert buttons[0][0].url == "https://t.me/ali_uz"
-    assert msg.contacts_sent == []
+    # Tugmadan keyin kontakt kartasi ham yuboriladi (asl ism bilan, «XABAR» / «QO'SHISH»)
+    assert len(msg.contacts_sent) == 1
+    assert msg.contacts_sent[0] == {
+        "phone_number": "+998901112233", "first_name": "Ali Valiyev",
+    }
 
     day = config.now_local().strftime("%Y-%m-%d")
     rows = db.get_contacts_for_day(42, day)
@@ -403,10 +415,13 @@ async def test_phone_text_lookup():
 
     with patch(config, "now_local", lambda: fixed), \
          patch(bot, "lookup_telegram_by_phone", fake_lookup):
-        # 1) Notanish raqam: hisobotga VAQTI BILAN SAQLANADI, tugma bitta
+        # 1) Notanish raqam: hisobotga VAQTI BILAN SAQLANADI, tugma bitta va
+        #    tugmadan keyin kontakt kartasi ham yuboriladi
         msg = FakeMessage(text="+998 90 555 44 33")
         await bot.on_phone_text(FakeUpdate(message=msg, user=FakeUser(uid=45)), ctx)
-        assert msg.contacts_sent == []
+        assert msg.contacts_sent == [{
+            "phone_number": "+998905554433", "first_name": "+998905554433",
+        }]
         rows = db.get_contacts_for_day(45, day)
         assert len(rows) == 1
         row = rows[0]
@@ -454,7 +469,9 @@ async def test_phone_text_lookup():
         assert text2.index("Oqila Karimova") < text2.index("+998907654321")
         urls2 = [b.url for row_ in kwargs2["reply_markup"].inline_keyboard for b in row_]
         assert urls2 == ["https://t.me/ali_uz"]
-        assert msg2.contacts_sent == []
+        assert msg2.contacts_sent == [{
+            "phone_number": "+998907654321", "first_name": "Oqila Karimova",
+        }]
         rep2 = "\n".join(reports.build_report(rows2, day))
         assert "Oqila Karimova" in rep2 and "@ali_uz" in rep2 and "14:05" in rep2
         assert reports.export_name(row2) == "Oqila Karimova"
@@ -464,6 +481,9 @@ async def test_phone_text_lookup():
         await bot.on_phone_text(FakeUpdate(message=msg3, user=FakeUser(uid=46)), ctx)
         text3, _ = msg3.replies[0]
         assert "@ali_uz" not in text3 and "aniqlanmadi" in text3
+        assert msg3.contacts_sent == [{
+            "phone_number": "+998907654321", "first_name": "+998907654321",
+        }]
         rows3 = db.get_contacts_for_day(46, day)
         assert len(rows3) == 1 and rows3[0]["username"] is None
         rep3 = "\n".join(reports.build_report(rows3, day))
@@ -482,6 +502,9 @@ async def test_phone_text_lookup():
         assert text5.index("Ali Valiyev") < text5.index("+998901112233")
         urls5 = [b.url for row_ in kwargs5["reply_markup"].inline_keyboard for b in row_]
         assert urls5 == ["https://t.me/ali_tg"]
+        assert msg5.contacts_sent == [{
+            "phone_number": "+998901112233", "first_name": "Ali Valiyev",
+        }]
         rep5 = "\n".join(reports.build_report([row5], day))
         assert "Ali Valiyev" in rep5 and "@ali_tg" in rep5 and "14:05" in rep5
         assert reports.export_name(row5) == "Ali Valiyev"
@@ -501,6 +524,9 @@ async def test_phone_text_lookup():
         assert "Ali Valiyev" in text6 and "@ali_tg" in text6
         urls6 = [b.url for row_ in kwargs6["reply_markup"].inline_keyboard for b in row_]
         assert urls6 == ["https://t.me/ali_tg"]
+        assert msg6.contacts_sent == [{
+            "phone_number": "+998901112233", "first_name": "Ali Valiyev",
+        }]
 
         # 5b) Avval kontakt kartasi (kulgili nom bilan), keyin shu raqam matn sifatida:
         #     kulgili nom va contact_user_id saqlanadi, t.me'dan topilgan username qo'shiladi,
@@ -523,6 +549,9 @@ async def test_phone_text_lookup():
         assert "avval ham yuborilgan" in text7 and "2026-12-24 11:00" in text7
         urls7 = [b.url for row_ in kwargs7["reply_markup"].inline_keyboard for b in row_]
         assert urls7 == ["https://t.me/vali_tg"]
+        assert msg7.contacts_sent == [{
+            "phone_number": "+998909998877", "first_name": "Vali Karimov",
+        }]
         rep7 = "\n".join(reports.build_report([row7], day))
         assert "Tarvuzquloq" in rep7 and "Vali Karimov" not in rep7
         assert "@vali_tg" in rep7 and "Lichkasi: yo'q" not in rep7
@@ -532,6 +561,7 @@ async def test_phone_text_lookup():
         msg4 = FakeMessage(text="1234567")
         await bot.on_phone_text(FakeUpdate(message=msg4, user=FakeUser(uid=45)), ctx)
         assert "o'qib bo'lmadi" in msg4.replies[0][0]
+        assert msg4.contacts_sent == []
         assert len(db.get_contacts_for_day(45, day)) == 2
 
 
@@ -1046,6 +1076,7 @@ async def test_auto_open_toggle():
     assert "o'chirilgan" in t3 and "+998901234567" in t3 and "13:40" in t3
     assert "qo'shildi" in t3 and "tugma bermadi" in t3
     assert k3.get("reply_markup") is None
+    assert mp.contacts_sent == []  # o'chirilgan bo'lsa kontakt kartasi ham yuborilmaydi
     # Takror yuborilsa — o'chirilgan holatda ham ogohlantirish, tugmasiz
     mp_dup = FakeMessage(text="+998 90 123 45 67")
     with patch(config, "now_local", lambda: fixed):
@@ -1053,6 +1084,7 @@ async def test_auto_open_toggle():
     td, kd = mp_dup.replies[0]
     assert "OGOHLANTIRISH" in td and "qayta qo'shilmadi" in td and "13:40" in td
     assert kd.get("reply_markup") is None
+    assert mp_dup.contacts_sent == []
 
     # 4) Qayta yoqish
     q3 = FakeCallbackQuery("auto:on", FakeMessage(), FakeUser(uid=uid))

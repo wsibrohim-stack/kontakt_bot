@@ -157,12 +157,13 @@ def auto_menu_text(enabled: bool) -> str:
             "• 🔎 lichkani tekshiradi (ilgari saqlangan kontaktlar va ochiq Telegram "
             "sahifasidan ism/username qidiradi);\n"
             "• 📞 raqamni vaqti bilan hisobotga qo'shadi;\n"
-            "• 👤 «Lichkasini ochish» tugmasini beradi."
+            "• 👤 «Lichkasini ochish» tugmasini beradi;\n"
+            "• 📇 «XABAR» / «QO'SHISH» tugmali kontakt kartasini ham yuboradi."
         )
     else:
         desc = (
-            "Telefon raqami yuborilganda bot lichkani tekshirmaydi va ochish tugmasini "
-            "bermaydi — faqat raqamni vaqti bilan hisobotga qo'shadi.\n"
+            "Telefon raqami yuborilganda bot lichkani tekshirmaydi, kontakt kartasi va "
+            "ochish tugmasini bermaydi — faqat raqamni vaqti bilan hisobotga qo'shadi.\n"
             "Yoqish uchun «Yoqish» tugmasini bosing."
         )
     return (
@@ -269,6 +270,41 @@ def phone_buttons(phone: str, username: str | None = None) -> InlineKeyboardMark
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton("👤 Lichkasini ochish", url=url)]]
     )
+
+
+def contact_card_name(phone: str, original_name: str = "",
+                      funny_name: str | None = None,
+                      username: str | None = None) -> str:
+    """Kontakt kartasidagi ism.
+
+    - username ma'lum bo'lsa — asl ism (bo'lmasa @username);
+    - username bo'lmasa va kulgili nom bo'lsa — faqat kulgili nom;
+    - hech biri bo'lmasa — asl ism yoki raqamning o'zi.
+    """
+    original = (original_name or "").strip()
+    if original == "Noma'lum":
+        original = ""
+    funny = (funny_name or "").strip()
+    uname = (username or "").strip().lstrip("@")
+    if uname:
+        name = original or f"@{uname}"
+    elif funny:
+        name = funny
+    else:
+        name = original or (phone or "").strip()
+    name = " ".join(name.split())
+    return name[:64] or "Kontakt"
+
+
+async def send_contact_card(message, phone: str, original_name: str = "",
+                            funny_name: str | None = None,
+                            username: str | None = None) -> None:
+    """«XABAR» / «QO'SHISH» tugmalari bilan Telegram kontakt kartasini yuboradi."""
+    name = contact_card_name(phone, original_name, funny_name, username)
+    try:
+        await message.reply_contact(phone_number=phone, first_name=name)
+    except TelegramError as exc:
+        log.warning("Kontakt kartasini yuborish xatosi: %s", _short(exc))
 
 
 class PhoneTextFilter(filters.MessageFilter):
@@ -675,6 +711,8 @@ async def process_contact(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
             text, parse_mode=ParseMode.HTML, reply_markup=kb,
             link_preview_options=NO_PREVIEW,
         )
+        # Tugmadan keyin «XABAR» / «QO'SHISH» tugmali kontakt kartasi ham yuboriladi
+        await send_contact_card(message, phone, original_name, None, username)
         return
 
     icon = funny_names.emoji_for(funny or "")
@@ -691,10 +729,7 @@ async def process_contact(update: Update, context: ContextTypes.DEFAULT_TYPE, *,
         text, parse_mode=ParseMode.HTML, reply_markup=phone_buttons(phone),
         link_preview_options=NO_PREVIEW,
     )
-    try:
-        await message.reply_contact(phone_number=phone, first_name=funny)
-    except TelegramError as exc:
-        log.warning("Kontakt kartasini yuborish xatosi: %s", _short(exc))
+    await send_contact_card(message, phone, original_name, funny, None)
 
 
 async def on_contact(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -774,6 +809,8 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             "\n".join(lines), parse_mode=ParseMode.HTML, reply_markup=kb,
             link_preview_options=NO_PREVIEW,
         )
+        if auto_open:
+            await send_contact_card(message, phone, ex_orig, ex_funny, ex_uname or None)
         return
 
     # 2) Oldingi kunlarda yuborilgan bo'lsa — eslatma
@@ -851,6 +888,7 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             text, parse_mode=ParseMode.HTML, reply_markup=phone_buttons(phone, username),
             link_preview_options=NO_PREVIEW,
         )
+        await send_contact_card(message, phone, original_name, funny, username)
         return
 
     text = head
@@ -875,6 +913,7 @@ async def on_phone_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         text, parse_mode=ParseMode.HTML, reply_markup=phone_buttons(phone),
         link_preview_options=NO_PREVIEW,
     )
+    await send_contact_card(message, phone, original_name, funny, None)
 
 
 async def on_auto_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

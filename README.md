@@ -11,7 +11,8 @@ parol himoyasi hamda uyqu rejimi mavjud.
 - **Kontakt kartasi qabul qilish** (Telegram Contact)
   - `user_id` bo'lsa `getChat` orqali username aniqlanadi; vCard ichidagi `t.me/...` yoki
     `X-TELEGRAM-USERNAME` ham tekshiriladi.
-  - **Username topilsa:** ism, telefon va `@username` (hamda «Lichkasini ochish» tugmasi) yuboriladi.
+  - **Username topilsa:** ism, telefon va `@username` (hamda «Lichkasini ochish» tugmasi) yuboriladi;
+    tugmadan keyin «XABAR» / «QO'SHISH» tugmali kontakt kartasi ham yuboriladi.
   - **Username topilmasa:** kontakt saqlanadi, AI (yoki zaxira generator) kulgili taxallus o'ylab topadi
     va kontakt kartasi faqat shu kulgili nom bilan qaytarib yuboriladi; qo'shimcha ravishda bitta
     «👤 Lichkasini ochish» tugmasi beriladi. Chatda asl (Telegram) ismi ko'rsatilmaydi.
@@ -19,8 +20,10 @@ parol himoyasi hamda uyqu rejimi mavjud.
     «Bu nomerga Telegram ochilmagan» yoki «Пользователь … не найден» deb xabar beradi — bu
     raqamda Telegram hisobi yo'qligini bildiradi (bot buni oldindan bila olmaydi).
 - **Telefon raqami (matn ko'rinishida)**
-  - Raqam **vaqti bilan bugungi hisobotga qo'shiladi** (kontakt kartasi yuborilmaydi, yangi
-    kulgili nom berilmaydi).
+  - Raqam **vaqti bilan bugungi hisobotga qo'shiladi** (yangi kulgili nom berilmaydi).
+  - «📂 Lichkani avtomatik ochish» yoqilgan bo'lsa, «👤 Lichkasini ochish» tugmasidan keyin
+    «XABAR» / «QO'SHISH» tugmali Telegram kontakt kartasi ham yuboriladi. Kartadagi ism: username
+    topilsa — asl ism (yoki `@username`), username bo'lmasa — kulgili nom (bo'lsa) yoki raqam.
   - Avval shu foydalanuvchi ilgari saqlagan kontaktlardan raqam bo'yicha Telegram ismi,
     username va bo'lsa kulgili nom olinadi. Bo'lmasa ochiq `https://t.me/+<raqam>` sahifasidan
     ism/username aniqlanishga uriniladi (raqam egasi telefonini ochiq qoldirgan bo'lsa).
@@ -38,9 +41,9 @@ parol himoyasi hamda uyqu rejimi mavjud.
     qayta qo'shilmaydi (avvalgi vaqt saqlanadi). Avvalgi kunlarda yuborilgan bo'lsa — eslatma
     beriladi va bugungi hisobotga qo'shiladi.
   - **`📂 Lichkani avtomatik ochish`** tugmasi bilan yoqish/o'chirish mumkin (standart — yoqilgan).
-    O'chirilganda bot raqam kelganda lichkani tekshirmaydi va «👤 Lichkasini ochish» tugmasini
-    bermaydi — faqat raqamni vaqti bilan hisobotga qo'shadi. Holat foydalanuvchi bo'yicha
-    saqlanadi va bulutli zaxiraga ham kiradi.
+    O'chirilganda bot raqam kelganda lichkani tekshirmaydi, «👤 Lichkasini ochish» tugmasini va
+    kontakt kartasini bermaydi — faqat raqamni vaqti bilan hisobotga qo'shadi. Holat foydalanuvchi
+    bo'yicha saqlanadi va bulutli zaxiraga ham kiradi.
 - **Parol himoyasi** — botdan foydalanish uchun parol so'raladi (`BOT_PASSWORD`). Noto'g'ri
   parol kiritilganda urinishlar soni sanaladi: `BOT_SUPPORT_AFTER` (standart 3) marta xatodan
   boshlab murojaat uchun `BOT_SUPPORT_USERNAME` (standart `@cs_legenda`) ko'rsatiladi,
